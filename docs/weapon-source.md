@@ -1,0 +1,29 @@
+# Weapon source investigation
+
+## What the first run established
+
+Steam build 27084019 exposes the following values through the runtime ESurrenderExitType enum.
+
+| Value | Name |
+| --- | --- |
+| 0 | None |
+| 1 | Default |
+| 2 | Gun |
+| 3 | Knife |
+
+The original Wet Market log recorded mode 3. The game selected the knife branch. The first equipped-weapon sample came one second later, after SWAT had already reacted. The object in the animation was never identified in that run.
+
+## Reproduction
+
+Use single-player Quick Play. Keep teammates out of sight and avoid nearby loose weapons from other encounters. Stand within three meters of a conscious restrained suspect.
+
+1. Press **Shift+F7** to record nearby actors without changing the arrest state.
+2. Leave the original gun in place for trial A. For trial B, secure the original gun after the baseline and before release. Record whether anyone else collects evidence.
+3. Press **Shift+F8** once, back away and observe the suspect's hands and the original gun. Allow 25 seconds before another release. A new release replaces the previous sampling window.
+4. Compare trials with the same exit mode. Repeat until the Gun branch is observed. A knife trial alone cannot establish gun behavior.
+
+## Reading the trace
+
+Filter UE4SS.log for [RescueProbe]. Match the target actor name to OnItemEquipped events before restraint and after release. Check the item identity against nearby world actors, ownership, evidence state and the fire event. Distances are measured from the suspect in centimeters. Sample times are requested delays from scheduling, not frame-accurate timestamps.
+
+An unchanged gun on the floor while a second weapon fires rules out picking up that object directly. A different actor name alone cannot distinguish a newly spawned weapon from a conversion of a pickup into an inventory item. A missing actor can reflect distance, actor destruction, collection or a different class. A successful exit is not proof of a shot.

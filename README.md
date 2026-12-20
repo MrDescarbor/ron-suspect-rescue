@@ -15,9 +15,9 @@ An experimental UE4SS Lua mod for single-player missions. The goal is for suspec
 
 ## What happened in the first test?
 
-On Wet Market, the game reported both arrest and surrender as cleared at 1, 4 and 8 seconds. The tester saw the suspect raise a gun before SWAT intervened. A restraint animation followed and the arrest flag was set again at 15 and 25 seconds.
+On Wet Market, the game reported both arrest and surrender as cleared at 1, 4 and 8 seconds. The tester initially interpreted the movement as raising a gun. Runtime enum inspection later identified the selected exit as Knife (3). A restraint animation followed and the arrest flag was set again at 15 and 25 seconds.
 
-No equipped weapon or nearby pickup appeared in the samples, and the fire hook recorded no shot from the suspect. A brief draw between samples, a backup weapon and an undetected pickup are still possible. The test does not establish where the gun came from or whether the suspect could fire.
+No equipped weapon or nearby pickup appeared in the samples, and the fire hook recorded no shot from the suspect. See the [weapon tracing protocol](docs/weapon-source.md) for the Shift+F7 baseline and controlled comparison. The test does not establish where the gun came from or whether the suspect could fire.
 
 ## Road to the first playable build
 
