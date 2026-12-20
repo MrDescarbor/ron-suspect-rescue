@@ -10,7 +10,7 @@ An experimental UE4SS Lua mod for single-player missions. The goal is for suspec
 2. Close the game. Copy the entire [RescueProbe](RescueProbe) folder into the game directory under `ReadyOrNot/Binaries/Win64/ue4ss/Mods/`.
 3. Start a single-player Quick Play mission. Avoid Commander saves while scoring and arrest bookkeeping remain untested.
 4. Restrain a conscious suspect. Leave their dropped weapon on the ground and order teammates to hold out of sight.
-5. Stand within three meters, press **Shift+F8** once, then back away. Watch for 25 seconds. The suspect may become hostile immediately.
+5. Stand within three meters, press **Shift+F8** once, then back away. Watch for about 30 seconds. The suspect may become hostile immediately.
 6. Check `UE4SS.log` for lines tagged `[RescueProbe]`. To uninstall, close the game and remove only the RescueProbe folder.
 
 ## What happened in the first test?
@@ -21,7 +21,7 @@ No equipped weapon or nearby pickup appeared in the samples, and the fire hook r
 
 ## Where the gun comes from
 
-In two forced Gun trials, the native fake surrender path equipped a different sidearm by 800 ms. See the [results and limits](docs/weapon-source.md#results-on-build-27084019). The earlier diagnostic branch used Shift+F6 to force this path. Shift+F8 now selects only None.
+In two forced Gun trials, the native fake surrender path equipped a different sidearm by 800 ms. See the [results and limits](docs/weapon-source.md#results-on-build-27084019). The earlier diagnostic branch used Shift+F6 to force this path. Shift+F8 now requests Default (1).
 
 ## Road to the first playable build
 

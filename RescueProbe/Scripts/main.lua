@@ -119,6 +119,7 @@ local function inspectCuffs(a,hide)
                 if c:IsA("/Script/Engine.StaticMeshComponent") then mesh=id(c.StaticMesh) end
                 if c:IsA("/Script/Engine.SkeletalMeshComponent") then mesh=id(c:GetSkeletalMeshAsset()) end
                 local label = (id(c).." "..mesh):lower()
+                if hide then log("component "..label) end
                 if attached or label:find("cuff") or label:find("ziptie") then
                     log("visual actor="..id(actor).." part="..id(c).." mesh="..mesh.." visible="..tostring(c:IsVisible()))
                     if hide and c:IsVisible() and (attached or label:find("zipcuff") or label:find("ziptie")) then
@@ -130,6 +131,18 @@ local function inspectCuffs(a,hide)
         end
     end
     safe(function() inspect(a,false) end)
+    safe(function()
+        local attachments={}
+        a:GetAttachedActors(attachments,true,true)
+        for _,entry in pairs(attachments) do
+            local child=entry
+            if child.get then child=child:get() end
+            if valid(child) then
+                log("attached "..id(child))
+                inspect(child,id(child):lower():find("zipcuff")~=nil)
+            end
+        end
+    end)
     for _,class in ipairs({"PlacedZipcuffs","Zipcuffs"}) do
         safe(function()
             for _,c in ipairs(FindAllOf(class) or {}) do
@@ -174,29 +187,120 @@ local function watchCustody(a,trial)
     sample(0)
 end
 
+-- Copy coordinates out of temporary path arrays before releasing the path object.
+local function point(v)
+    return {X=v.X,Y=v.Y,Z=v.Z}
+end
+
+local function plan(a,player)
+    local nav=StaticFindObject("/Script/NavigationSystem.Default__NavigationSystemV1")
+    if not valid(nav) then return log("no navigation system") end
+    local start=point(a:K2_GetActorLocation())
+    local origin=point(player:K2_GetActorLocation())
+    local theta=math.atan(start.Y-origin.Y,start.X-origin.X)
+    local best,score=nil,0
+    local function consider(dest)
+        local path=nav:FindPathToLocationSynchronously(a,start,dest,a,nil)
+        if not valid(path) then return end
+        local pts={}
+        for _,e in ipairs(path.PathPoints) do
+            local v=e
+            if e.get then v=e:get() end
+            pts[#pts+1]=point(v)
+        end
+        if #pts<2 then return end
+        local tail=pts[#pts]
+        local dx,dy=tail.X-start.X,tail.Y-start.Y
+        local gain=dx*math.cos(theta)+dy*math.sin(theta)
+        local value=math.sqrt(dx*dx+dy*dy)+gain
+        if gain>=0 and dx*dx+dy*dy>160^2 and value>score then best,score=pts,value end
+    end
+    for _,angle in ipairs({0,0.72,-0.72,1.45,-1.45}) do
+        local dest=point(start)
+        dest.X=start.X+650*math.cos(theta+angle)
+        dest.Y=start.Y+650*math.sin(theta+angle)
+        consider(dest)
+        if score>1100 then break end
+    end
+    if not best then
+        for _,angle in ipairs({0,1.1,-1.1}) do
+            local dest=point(start)
+            dest.X=start.X+280*math.cos(theta+angle)
+            dest.Y=start.Y+280*math.sin(theta+angle)
+            consider(dest)
+        end
+    end
+    if not best then
+        safe(function()
+            for i=1,5 do
+                local pos={}
+                if nav:K2_GetRandomReachablePointInRadius(a,start,pos,850,nil,nil) then
+                    if pos.X then consider(pos) else log("missing nav vector") break end
+                end
+            end
+        end)
+    end
+    log("path points="..tostring(best and #best or 0))
+    return best
+end
+
+-- Short bounded steering fallback along a verified route; never teleport.
+local function steer(a,trial,pts)
+    local index,steps,stalled=2,0,0
+    local previous=point(a:K2_GetActorLocation())
+    local function advance()
+        if current~=trial or trial.interrupted or trial.armed or trial.fired or not valid(a)
+            or id(a)~=trial.actor or a:IsArrested() or a:IsSurrendered() or a:IsBeingArrested()
+            or valid(a:GetEquippedItem()) or not a:IsActiveForMovement() then return end
+        local here=a:K2_GetActorLocation()
+        local dx,dy=pts[index].X-here.X,pts[index].Y-here.Y
+        local length=math.sqrt(dx*dx+dy*dy)
+        if length<55 then
+            index=index+1
+            if index>#pts then return log("steering reached destination") end
+        else
+            a:AddMovementInput({X=dx/length,Y=dy/length,Z=0},1,false)
+        end
+        steps=steps+1
+        if steps%25==0 then
+            if (here.X-previous.X)^2+(here.Y-previous.Y)^2<25 then stalled=stalled+1 else stalled=0 end
+            previous=point(here)
+        end
+        if steps>=240 or stalled>=3 then return log("steering stopped steps="..steps) end
+        ExecuteWithDelay(20,function()
+            ExecuteInGameThread(function() safe(advance) end)
+        end)
+    end
+    log("steering started")
+    advance()
+end
+
 local function retreat(a,trial,n,d)
     if n~=20 and n~=50 and n~=80 then return end
+    log(("route gate tick=%d armed=%s fired=%s validPlayer=%s distance=%.0f busy=%s exiting=%s drawing=%s lock=%s"):format(
+        n,tostring(trial.armed),tostring(trial.fired),tostring(valid(trial.pawn)),d,
+        tostring(a:IsBeingArrested()),tostring(a:IsExitingSurrender()),tostring(a.bDrawingWeapon),tostring(a.bMovementLocked)))
     if trial.armed or trial.fired or d>100 or not valid(trial.pawn) then return end
-    if a:IsArrested() or a:IsBeingArrested() or a:IsSurrendered() or a:IsExitingSurrender()
+    if a:IsArrested() or a:IsBeingArrested() or a:IsSurrendered() or (n==20 and a:IsExitingSurrender())
         or a.bIsFakeSurrender or a.bPickingUpWeapon or a.bDrawingWeapon or valid(a:GetEquippedItem()) then return end
     local ai=a:GetController()
-    if not valid(ai) or not ai:IsA("/Script/ReadyOrNot.SuspectController") then return end
+    if not valid(ai) then return log("no controller") end
     if a.bMovementLocked then
         log("unlocking movement after surrender exit")
         a:UnlockMovement()
     end
     local status=ai:GetMoveStatus()
     log("route check status="..tostring(status).." active="..tostring(a:IsActiveForMovement()))
-    if status~=0 then return end
-    local dest=a:K2_GetActorLocation()
-    local player=trial.pawn:K2_GetActorLocation()
-    local angle=math.atan(dest.Y-player.Y,dest.X-player.X)
-    if n==50 then angle=angle+1.15 elseif n==80 then angle=angle-1.15 end
-    dest.X=dest.X+600*math.cos(angle)
-    dest.Y=dest.Y+600*math.sin(angle)
-    log("route requested tick="..n)
-    local result=ai:MoveToLocation(dest,60,true,true,true,false,nil,true)
-    log("route result="..tostring(result))
+    if status~=0 or trial.steering then return end
+    local pts=plan(a,trial.pawn)
+    if not pts then return log("no reachable destination") end
+    local dest=pts[#pts]
+    local result=ai:MoveToLocation(dest,50,true,true,false,false,nil,true)
+    log("nav result="..tostring(result))
+    if result==0 then
+        trial.steering=true
+        steer(a,trial,pts)
+    end
 end
 
 -- Observe displacement before and after any fallback navigation request.
@@ -222,7 +326,9 @@ local function watchMovement(a,trial)
         end
         trial.last=equipped
         if a:IsBeingArrested() or a:IsArrested() or (n>=10 and a:IsSurrendered()) then trial.interrupted=true end
-        if not trial.interrupted then safe(function() retreat(a,trial,n,d) end) end
+        if not trial.interrupted then
+            safe(function() retreat(a,trial,n,d) end)
+        elseif n==20 then log("interrupted by arrest or surrender") end
         if n>=300 or a:IsArrested() then
             log(("motion end %s peak=%.0fcm weaponObserved=%s fired=%s"):format(
                 trial.actor,peak,tostring(trial.armed),tostring(trial.fired)))
@@ -263,7 +369,7 @@ local function run(release,preserve)
     end
     sequence=sequence+1
     if not preserve then
-        if enums.ESurrenderExitType[0]~="ESurrenderExitType::None" then return log("None unavailable") end
+        if enums.ESurrenderExitType[1]~="ESurrenderExitType::Default" then return log("Default unavailable") end
         if not target:IsSurrendered() or valid(target:GetEquippedWeapon()) or valid(target:GetEquippedItem())
             or target.bIsFakeSurrender then return log("requires an empty-handed surrendered suspect") end
         if not valid(target:GetController()) then return log("no AI controller") end
@@ -284,14 +390,17 @@ local function run(release,preserve)
     end
     local ok,accepted=pcall(function()
         if not target:CanExitSurrender() then return false end
-        return target:SurrenderExit(0,pawn:K2_GetActorLocation())
+        return target:SurrenderExit(1,pawn:K2_GetActorLocation())
     end)
     if not ok or not accepted then
         if target:IsSurrendered() then target.bArrestComplete=true end
         current=nil
         return log("exit rejected "..tostring(accepted).." arrest="..tostring(target:IsArrested()))
     end
-    log("unarmed None exit accepted lock="..tostring(target.bMovementLocked))
+    log("unarmed Default exit accepted lock="..tostring(target.bMovementLocked))
+    safe(function() inspectCuffs(target,true) end)
+    trial.unarmed=true
+    trial.target=target
     watchMovement(target,trial)
 end
 local function bind(key,release,preserve)
@@ -301,5 +410,21 @@ local function bind(key,release,preserve)
 end
 bind(Key.F5,true,true)
 bind(Key.F7,false)
+-- Diagnostic recovery only. Never force a weapon or choose a different suspect.
 bind(Key.F8,true,false)
-log("unarmed ready: Shift+F5 preserve surrender, Shift+F7 inspect, Shift+F8 unarmed release")
+RegisterKeyBind(Key.F4,{ModifierKey.SHIFT},function()
+    ExecuteInGameThread(function()
+        safe(function()
+            local t=current
+            if not t or not t.unarmed or not valid(t.pawn) or not valid(t.target) then return log("no active release") end
+            local a=t.target
+            if not a:IsArrested() and not a:IsBeingArrested() and not a:IsSurrendered()
+                and not valid(a:GetEquippedWeapon()) and id(a)==t.actor then
+                t.interrupted=true
+                a:Surrender()
+                log("requested surrender "..t.actor)
+            end
+        end)
+    end)
+end)
+log("nav unarmed ready: Shift+F5 preserve surrender, Shift+F7 inspect, Shift+F8 unarmed release")
