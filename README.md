@@ -19,9 +19,13 @@ On Wet Market, the game reported both arrest and surrender as cleared at 1, 4 an
 
 No equipped weapon or nearby pickup appeared in the samples, and the fire hook recorded no shot from the suspect. See the [weapon tracing protocol](docs/weapon-source.md) for the Shift+F7 baseline and controlled comparison. The test does not establish where the gun came from or whether the suspect could fire.
 
+## Where the gun comes from
+
+In two forced Gun trials, the native fake surrender path equipped a different sidearm by 800 ms. See the [results and limits](docs/weapon-source.md#results-on-build-27084019). **Shift+F6** forces this path for diagnostics only. Use Shift+F8 for the normal game decision.
+
 ## Road to the first playable build
 
-- Identify dropped weapons and distinguish a real pickup from a backup draw.
+- Prevent the rescue path from granting a fake surrender sidearm.
 - Let an unrestrained suspect approach a visible ally and perform an interruptible rescue.
 - Verify that the freed suspect can reach a weapon, equip it and fire. Test the unarmed case with all evidence secured.
 - Check repeat arrests, scoring and mission completion before packaging a public build.

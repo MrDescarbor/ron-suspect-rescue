@@ -36,4 +36,19 @@ For each trial the script indexes BaseWeapon names and owners immediately before
 
 ## Natural exit observations
 
-Two subsequent targets originally carried a Makarov and a P250 respectively. Both selected None. The original P250 remained unowned 75 cm from the second target. No equip or fire event from either target was observed during the 25-second windows. The first target retained visible cuffs and could not be arrested again. See issue #4.
+Three subsequent targets originally carried a Makarov, a P250 and a Makarov respectively. All selected None. The original P250 remained unowned 75 cm from the second target. No equip or fire event from any of the three targets was observed during the 25-second windows. The first target retained visible cuffs and could not be arrested again. See issue #4.
+
+## Results on build 27084019
+
+The native Gun exit supplied a separate sidearm in both forced trials. The tester reported securing the original guns in both encounters. The world snapshots show different timing, so these trials should not be treated as a matched comparison of leaving versus collecting evidence.
+
+| Trial | Original weapon | World observation | Equipped by the 800 ms sample |
+| --- | --- | --- | --- |
+| A | Makarov | Original still unowned 94 cm away at release and 101 cm away at 500 ms. Collected evidence appeared by 2 s. | G19 |
+| B | UZI | Original absent nearby at release. Collected evidence 126 cm away. A separate loose Makarov stayed over 17 m away through 2 s. | Makarov with a different actor name from the loose one |
+
+In both trials the fake surrender flag was true at 50 ms and 800 ms. The equipment event identified a weapon absent from the pre-release BaseWeapon index. No sample showed the pickup flag. Both suspects still had the new pistol at 25 seconds. No target fire event was captured.
+
+The native Gun branch can arm a suspect independently of the original dropped gun. The trace cannot distinguish an internal backup inventory entry materialized on demand from a newly generated sidearm. It does not demonstrate a successful shot or measure the probability of a natural Gun exit.
+
+For issue #3, keep Gun out of the rescue path. Require an eligible world weapon, check its identity and ownership at pickup, and test the unarmed case separately. Do not assume None restores normal AI behavior. The restraint and re-arrest problems in issue #4 remain open.
