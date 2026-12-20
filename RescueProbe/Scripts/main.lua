@@ -101,11 +101,30 @@ local function nearby(a)
     end
 end
 
+-- AI decision state: the controller has a bStopDecisionMaking switch and an activity queue.
+local function str(v)
+    if type(v)=="string" then return v end
+    local ok,s=pcall(function() return v:ToString() end)
+    return ok and s or tostring(v)
+end
+local function brain(a,tag)
+    safe(function()
+        local c=a:GetController()
+        if not valid(c) then return log(tag.." brain: no controller") end
+        local cur=c.CurrentActivity
+        local okQ,q=pcall(function() return str(c:GetActivityQueueAsString()) end)
+        local okA,aw=pcall(function() return c:GetAwarenessState() end)
+        log(("%s brain stop=%s awareness=%s current=%s(%s) queue=%s [%s]"):format(tag,tostring(c.bStopDecisionMaking),
+            okA and tostring(aw) or "?",id(cur),valid(cur) and id(cur:GetClass()) or "-",
+            tostring(select(2,pcall(function() return c:GetActivityQueueCount() end))),okQ and q or "?"))
+    end)
+end
+
 local function snapshot(a,ms,full)
     log(("%dms %s arrest=%s surrender=%s draw=%s pickup=%s fake=%s equipped=%s item=%s"):format(
         ms,id(a),tostring(a:IsArrested()),tostring(a:IsSurrendered()),tostring(a.bDrawingWeapon),
         tostring(a.bPickingUpWeapon),tostring(a.bIsFakeSurrender),id(a:GetEquippedWeapon()),id(a:GetEquippedItem())))
-    if full then custody(a) nearby(a) end
+    if full then custody(a) nearby(a) brain(a,ms.."ms") end
 end
 
 -- Test release independently of the surrender-exit animation.
@@ -395,6 +414,7 @@ local function watchMovement(a,trial)
                 tostring(a.bPickingUpWeapon),tostring(a:IsSurrendered()),tostring(a:IsArrested()),id(a:GetController())))
         end
         trial.last=equipped
+        if n==1 or n==20 or n==50 or n==100 or n==200 then brain(a,"tick="..n) end
         if trial.native then
             -- Native free test: observe only, never issue movement.
             local pick=tostring(a.bPickingUpWeapon)
@@ -600,4 +620,168 @@ RegisterKeyBind(Key.F4,{ModifierKey.SHIFT},function()
         end)
     end)
 end)
-log("native free ready: Shift+F6 native free, Shift+F4 recovery, Shift+F5 preserve surrender, Shift+F7 inspect, Shift+F8 unarmed release")
+-- Issue #3 research: find how the game makes a suspect pick up a dropped weapon.
+
+-- Shift+F9 writes a reflection dump of AI and pickup related classes next to this script.
+local function lower(s) return tostring(s):lower() end
+local function matches(s,words)
+    s=lower(s)
+    for _,w in ipairs(words) do if s:find(w,1,true) then return true end end
+    return false
+end
+local classWords={"suspect","cybernetic","activity","pickup","evidence","flee","brain","behav","squad","aicontroller","aiaction","aitask","goal"}
+local funcWords={"pick","grab","scaveng","loot","drop","flee","escape","free","release","untie","rescue","surrender","arrest","activity","weapon"}
+local function describe(fn)
+    local params={}
+    safe(function()
+        fn:ForEachProperty(function(p)
+            table.insert(params,p:GetClass():GetFName():ToString().."="..p:GetFName():ToString())
+        end)
+    end)
+    return fn:GetFName():ToString().." "..table.concat(params," ")
+end
+local function dump()
+    local dir=(debug.getinfo(1,"S").source:match("^@(.*[\\/])") or "")
+    local path=dir.."class-dump.txt"
+    local out=io.open(path,"w")
+    if not out then return log("dump: cannot write "..path) end
+    local classes,names,hits=0,{},{}
+    ForEachUObject(function(obj) pcall(function()
+        if obj and obj:IsValid() and obj:GetClass():GetFName():ToString()=="Class" then
+            local full=obj:GetFullName()
+            local name=full:match("/Script/ReadyOrNot%.(.+)$")
+            if name then
+                classes=classes+1
+                table.insert(names,name)
+                local wholeClass=matches(name,classWords)
+                local lines={}
+                safe(function()
+                    obj:ForEachFunction(function(fn)
+                        local fname=fn:GetFName():ToString()
+                        if wholeClass or matches(fname,funcWords) then table.insert(lines,"  Function "..describe(fn)) end
+                    end)
+                end)
+                if wholeClass then
+                    safe(function()
+                        obj:ForEachProperty(function(p)
+                            table.insert(lines,"  "..p:GetClass():GetFName():ToString().." "..p:GetFName():ToString())
+                        end)
+                    end)
+                end
+                if #lines>0 then
+                    local super="-"
+                    safe(function() super=obj:GetSuperStruct():GetFName():ToString() end)
+                    table.insert(hits,"Class "..name.." : "..super.."\n"..table.concat(lines,"\n"))
+                end
+            end
+        end
+    end) end)
+    table.sort(names)
+    out:write("== Matching ReadyOrNot classes and members\n\n",table.concat(hits,"\n\n"),"\n\n")
+    out:write("== All ReadyOrNot classes ("..classes..")\n",table.concat(names,"\n"),"\n")
+    out:close()
+    log(("dump: %d classes, %d with matches, written to %s"):format(classes,#hits,path))
+end
+RegisterKeyBind(Key.F9,{ModifierKey.SHIFT},function()
+    ExecuteInGameThread(function() log("dump: started, the game may pause briefly") safe(dump) end)
+end)
+
+-- Watch every suspect for the native weapon pickup flag and log the moment it rises.
+local picking={}
+local function watchPickups()
+    safe(function()
+        local seen={}
+        for _,a in ipairs(FindAllOf("SuspectCharacter") or {}) do
+            if valid(a) then
+                local key=id(a)
+                seen[key]=true
+                local now=a.bPickingUpWeapon==true
+                if now and not picking[key] then
+                    log(("PICKUP START %s surrender=%s arrest=%s fake=%s exiting=%s equipped=%s item=%s controller=%s"):format(
+                        key,tostring(a:IsSurrendered()),tostring(a:IsArrested()),tostring(a.bIsFakeSurrender),
+                        tostring(a:IsExitingSurrender()),id(a:GetEquippedWeapon()),id(a:GetEquippedItem()),id(a:GetController())))
+                    nearby(a)
+                    brain(a,"pickup")
+                elseif picking[key] and not now then
+                    log(("PICKUP END %s equipped=%s item=%s"):format(key,id(a:GetEquippedWeapon()),id(a:GetEquippedItem())))
+                end
+                picking[key]=now or nil
+            end
+        end
+        for key in pairs(picking) do if not seen[key] then picking[key]=nil end end
+    end)
+    ExecuteWithDelay(250,function() ExecuteInGameThread(watchPickups) end)
+end
+ExecuteWithDelay(5000,function() ExecuteInGameThread(watchPickups) end)
+
+-- Experiments on the last released suspect. Both hand control back to native AI and only observe.
+local function releasedTarget(tag)
+    local t=released
+    if not t or not valid(t.target) or not valid(t.pawn) or id(t.target)~=t.actor then
+        log(tag..": no released suspect, use Shift+F8 first") return
+    end
+    local a=t.target
+    if a:IsArrested() or a:IsBeingArrested() then log(tag..": suspect is arrested again") return end
+    if distance(a,t.pawn)>1500 then log(tag..": released suspect is farther than 15m") return end
+    if not valid(a:GetController()) then log(tag..": no controller") return end
+    return a,t
+end
+local function observeNative(a,t,tag)
+    sequence=sequence+1
+    local trial={actor=t.actor,number=sequence,weapons=indexWeapons(),pawn=t.pawn,armed=false,fired=false,native=true,target=a}
+    log(tag.." observing "..t.actor)
+    current=trial
+    released=trial
+    watchMovement(a,trial)
+end
+
+-- Shift+F10: clear bStopDecisionMaking so the native decision loop can run again.
+RegisterKeyBind(Key.F10,{ModifierKey.SHIFT},function()
+    ExecuteInGameThread(function()
+        safe(function()
+            local a,t=releasedTarget("resume AI")
+            if not a then return end
+            local c=a:GetController()
+            brain(a,"resume before")
+            c.bStopDecisionMaking=false
+            brain(a,"resume after")
+            observeNative(a,t,"resume AI")
+        end)
+    end)
+end)
+
+-- Shift+F11: give the native PickupItemActivity for the nearest real, unowned weapon on the floor.
+RegisterKeyBind(Key.F11,{ModifierKey.SHIFT},function()
+    ExecuteInGameThread(function()
+        safe(function()
+            local a,t=releasedTarget("pickup activity")
+            if not a then return end
+            if valid(a:GetEquippedWeapon()) then return log("pickup activity: suspect already holds a weapon") end
+            local gun,best=nil,1500
+            for _,w in ipairs(FindAllOf("BaseWeapon") or {}) do
+                if valid(w) and not w:IsActorBeingDestroyed() and not valid(w:GetOwner()) then
+                    local r=distance(a,w)
+                    if r<best then gun,best=w,r end
+                end
+            end
+            if not gun then return log("pickup activity: no unowned weapon within 15m") end
+            local mgr=FindFirstOf("ActivityManager")
+            local cls=StaticFindObject("/Script/ReadyOrNot.PickupItemActivity")
+            if not valid(mgr) or not valid(cls) then return log("pickup activity: manager="..id(mgr).." class="..id(cls)) end
+            local c=a:GetController()
+            brain(a,"pickup before")
+            local act=mgr:CreateActivity(c,cls,FText("Pick up weapon"),0)
+            if not valid(act) then return log("pickup activity: CreateActivity returned nothing") end
+            act.PickupItem=gun
+            safe(function() act.SearchRadius=math.max(act.SearchRadius or 0,best+200) end)
+            safe(function() act:SetLocation(gun:K2_GetActorLocation(),true,{X=50,Y=50,Z=250}) end)
+            local given=mgr:GiveActivityTo(act,a,true,false)
+            log(("pickup activity %s target=%s@%.0fcm given=%s pickupItem=%s"):format(
+                id(act),id(gun),best,tostring(given),id(act.PickupItem)))
+            brain(a,"pickup after")
+            observeNative(a,t,"pickup activity")
+        end)
+    end)
+end)
+
+log("AI experiments ready: Shift+F10 resume AI, Shift+F11 native pickup activity, Shift+F9 dump classes, pickup watcher on, Shift+F8 release, Shift+F4 recovery, Shift+F6 native free, Shift+F5 preserve surrender, Shift+F7 inspect")
