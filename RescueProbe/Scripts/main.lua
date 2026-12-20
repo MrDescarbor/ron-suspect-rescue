@@ -1,4 +1,4 @@
--- Issue #1: observe the game's native surrender exit without choosing its outcome.
+-- Single-player unarmed release and re-arrest diagnostics.
 local function log(s) print("[RescueProbe] "..tostring(s).."\n") end
 local function valid(a) return a and a:IsValid() end
 local function safe(fn)
@@ -39,6 +39,11 @@ local function observe(event)
                     if event ~= "OnItemEquipped" or not a:IsA("/Script/ReadyOrNot.SuspectCharacter") then return end
                 end
                 local name = id(arg:get())
+                if focus and event=="OnEquippedWeaponFire" then current.fired=true end
+                if focus and event=="OnItemEquipped" and name~="-" then
+                    current.armed=true
+                    log("equipment observed; stop retreat requests")
+                end
                 local prior = focus and current.weapons[name] or nil
                 log(event.." actor="..id(a).." object="..name.." ownerBefore="..(prior or "untracked"))
             end)
@@ -169,7 +174,69 @@ local function watchCustody(a,trial)
     sample(0)
 end
 
-local function run(release,forceGun,preserve)
+local function retreat(a,trial,n,d)
+    if n~=20 and n~=50 and n~=80 then return end
+    if trial.armed or trial.fired or d>100 or not valid(trial.pawn) then return end
+    if a:IsArrested() or a:IsBeingArrested() or a:IsSurrendered() or a:IsExitingSurrender()
+        or a.bIsFakeSurrender or a.bPickingUpWeapon or a.bDrawingWeapon or valid(a:GetEquippedItem()) then return end
+    local ai=a:GetController()
+    if not valid(ai) or not ai:IsA("/Script/ReadyOrNot.SuspectController") then return end
+    if a.bMovementLocked then
+        log("unlocking movement after surrender exit")
+        a:UnlockMovement()
+    end
+    local status=ai:GetMoveStatus()
+    log("route check status="..tostring(status).." active="..tostring(a:IsActiveForMovement()))
+    if status~=0 then return end
+    local dest=a:K2_GetActorLocation()
+    local player=trial.pawn:K2_GetActorLocation()
+    local angle=math.atan(dest.Y-player.Y,dest.X-player.X)
+    if n==50 then angle=angle+1.15 elseif n==80 then angle=angle-1.15 end
+    dest.X=dest.X+600*math.cos(angle)
+    dest.Y=dest.Y+600*math.sin(angle)
+    log("route requested tick="..n)
+    local result=ai:MoveToLocation(dest,60,true,true,true,false,nil,true)
+    log("route result="..tostring(result))
+end
+
+-- Observe displacement before and after any fallback navigation request.
+local function watchMovement(a,trial)
+    local start=a:K2_GetActorLocation()
+    local x,y=start.X,start.Y
+    local peak=0
+    local function sample(n)
+        if current~=trial then return end
+        if not valid(a) or id(a)~=trial.actor then
+            current=nil
+            return log("movement target gone")
+        end
+        local p=a:K2_GetActorLocation()
+        local d=math.sqrt((p.X-x)^2+(p.Y-y)^2)
+        peak=math.max(peak,d)
+        local equipped=id(a:GetEquippedWeapon())
+        if equipped~="-" then trial.armed=true end
+        if n<10 or n%10==0 or a:IsArrested() or equipped~=trial.last then
+            log(("motion %s tick=%d displacement=%.0fcm peak=%.0fcm weapon=%s item=%s fake=%s pickup=%s surrender=%s arrest=%s controller=%s"):format(
+                trial.actor,n,d,peak,equipped,id(a:GetEquippedItem()),tostring(a.bIsFakeSurrender),
+                tostring(a.bPickingUpWeapon),tostring(a:IsSurrendered()),tostring(a:IsArrested()),id(a:GetController())))
+        end
+        trial.last=equipped
+        if a:IsBeingArrested() or a:IsArrested() or (n>=10 and a:IsSurrendered()) then trial.interrupted=true end
+        if not trial.interrupted then safe(function() retreat(a,trial,n,d) end) end
+        if n>=300 or a:IsArrested() then
+            log(("motion end %s peak=%.0fcm weaponObserved=%s fired=%s"):format(
+                trial.actor,peak,tostring(trial.armed),tostring(trial.fired)))
+            current=nil
+            return
+        end
+        ExecuteWithDelay(100,function()
+            ExecuteInGameThread(function() safe(function() sample(n+1) end) end)
+        end)
+    end
+    sample(0)
+end
+
+local function run(release,preserve)
     local pc
     for _,p in ipairs(FindAllOf("PlayerController") or {}) do
         if p:IsLocalPlayerController() then pc=p end
@@ -195,10 +262,13 @@ local function run(release,forceGun,preserve)
         return log("unsupported arrest state")
     end
     sequence=sequence+1
-    if forceGun and enums.ESurrenderExitType[2]~="ESurrenderExitType::Gun" then
-        return log("Gun mode unavailable")
+    if not preserve then
+        if enums.ESurrenderExitType[0]~="ESurrenderExitType::None" then return log("None unavailable") end
+        if not target:IsSurrendered() or valid(target:GetEquippedWeapon()) or valid(target:GetEquippedItem())
+            or target.bIsFakeSurrender then return log("requires an empty-handed surrendered suspect") end
+        if not valid(target:GetController()) then return log("no AI controller") end
     end
-    local trial={actor=id(target),number=sequence,weapons=indexWeapons()}
+    local trial={actor=id(target),number=sequence,weapons=indexWeapons(),pawn=pawn,armed=false,fired=false}
     current=trial
     target.bArrestComplete=false
     if target:IsArrested() then
@@ -212,40 +282,24 @@ local function run(release,forceGun,preserve)
         safe(function() inspectCuffs(target,true) end)
         return watchCustody(target,trial)
     end
-    if target:IsSurrendered() and target:CanExitSurrender() then
-        local mode
-        if forceGun then
-            mode=2
-            log("FORCED Gun experiment")
-        else
-            mode=target:DetermineSurrenderExitType()
-        end
-        log("exit mode="..tostring(mode).." "..tostring(enums.ESurrenderExitType[mode]))
-        log("exit result="..tostring(target:SurrenderExit(mode,pawn:K2_GetActorLocation())))
+    local ok,accepted=pcall(function()
+        if not target:CanExitSurrender() then return false end
+        return target:SurrenderExit(0,pawn:K2_GetActorLocation())
+    end)
+    if not ok or not accepted then
+        if target:IsSurrendered() then target.bArrestComplete=true end
+        current=nil
+        return log("exit rejected "..tostring(accepted).." arrest="..tostring(target:IsArrested()))
     end
-    for _,ms in ipairs({50,100,200,300,400,500,650,800,1000,1500,2000,3000,4000,6000,8000,15000,25000}) do
-        ExecuteWithDelay(ms,function()
-            ExecuteInGameThread(function()
-                if current~=trial then return end
-                safe(function()
-                    if not valid(target) or id(target)~=trial.actor then
-                        current=nil
-                        return log("target gone")
-                    end
-                    snapshot(target,ms,ms==500 or ms==2000 or ms==8000 or ms==25000)
-                end)
-                if ms==25000 then current=nil end
-            end)
-        end)
-    end
+    log("unarmed None exit accepted lock="..tostring(target.bMovementLocked))
+    watchMovement(target,trial)
 end
-local function bind(key,release,forceGun,preserve)
+local function bind(key,release,preserve)
     RegisterKeyBind(key,{ModifierKey.SHIFT},function()
-        ExecuteInGameThread(function() safe(function() run(release,forceGun,preserve) end) end)
+        ExecuteInGameThread(function() safe(function() run(release,preserve) end) end)
     end)
 end
-bind(Key.F5,true,false,true)
-bind(Key.F6,true,true)
+bind(Key.F5,true,true)
 bind(Key.F7,false)
-bind(Key.F8,true)
-log("custody ready: Shift+F5 preserve surrender, Shift+F6 force Gun, Shift+F7 inspect, Shift+F8 release")
+bind(Key.F8,true,false)
+log("unarmed ready: Shift+F5 preserve surrender, Shift+F7 inspect, Shift+F8 unarmed release")

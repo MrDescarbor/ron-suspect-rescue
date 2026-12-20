@@ -2,7 +2,7 @@
 
 An experimental UE4SS Lua mod for single-player missions. The goal is for suspects to free restrained allies, then have the freed suspect look for a dropped weapon.
 
-**Current build: manual proof of concept.** Shift+F8 attempts to release the nearest eligible suspect within three meters. Other suspects do not perform rescues yet. The script observes nearby pickups and leaves weapon behavior to the game.
+**Experimental branch.** See the [unarmed release test](docs/unarmed.md). Shift+F6 is disabled here. Shift+F8 attempts to release the nearest eligible suspect within three meters. Other suspects do not perform rescues yet. The script observes nearby pickups and leaves weapon behavior to the game.
 
 ## Try the probe
 
@@ -21,7 +21,7 @@ No equipped weapon or nearby pickup appeared in the samples, and the fire hook r
 
 ## Where the gun comes from
 
-In two forced Gun trials, the native fake surrender path equipped a different sidearm by 800 ms. See the [results and limits](docs/weapon-source.md#results-on-build-27084019). **Shift+F6** forces this path for diagnostics only. Use Shift+F8 for the normal game decision.
+In two forced Gun trials, the native fake surrender path equipped a different sidearm by 800 ms. See the [results and limits](docs/weapon-source.md#results-on-build-27084019). The earlier diagnostic branch used Shift+F6 to force this path. Shift+F8 now selects only None.
 
 ## Road to the first playable build
 
