@@ -2,7 +2,7 @@
 
 An experimental UE4SS Lua mod for single-player missions. The goal is for suspects to free restrained allies, then have the freed suspect look for a dropped weapon.
 
-**Experimental branch.** See the [unarmed release test](docs/unarmed.md). Shift+F6 is disabled here. Shift+F8 attempts to release the nearest eligible suspect within three meters. Other suspects do not perform rescues yet. The script observes nearby pickups and leaves weapon behavior to the game.
+**Experimental branch.** See the [unarmed release test](docs/unarmed.md). Shift+F8 attempts to release the nearest eligible suspect within three meters; in the latest trial the released suspect stood up and ran about 7 m away from the player along a navigation path. Shift+F6 now calls the game's native free routine as an observation-only test; it had no effect on an AI suspect. Other suspects do not perform rescues yet. The script observes nearby pickups and leaves weapon behavior to the game.
 
 ## Try the probe
 

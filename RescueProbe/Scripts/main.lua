@@ -193,21 +193,77 @@ local function point(v)
     return {X=v.X,Y=v.Y,Z=v.Z}
 end
 
+-- Control experiment when every route fails: vary start point, pathfinding context and direction.
+-- Each query reads only the array length, never the elements.
+local function matrix(nav,a,start,player)
+    local function f(v) return v and v.X and ("%.0f,%.0f,%.0f"):format(v.X,v.Y,v.Z) or "-" end
+    local proj={}
+    local onMesh=nav:K2_ProjectPointToNavigation(a,start,proj,nil,nil,{X=50,Y=50,Z=250})
+    if not onMesh or not proj.X then return log("matrix: no projected start") end
+    proj=point(proj)
+    local dest
+    local pos={}
+    if nav:K2_GetRandomReachablePointInRadius(a,proj,pos,600,nil,nil) and pos.X then dest=point(pos) end
+    if not dest then return log("matrix: no reachable destination") end
+    local pp=point(player:K2_GetActorLocation())
+    local function q(label,from,to,ctx)
+        local path=nav:FindPathToLocationSynchronously(a,from,to,ctx,nil)
+        if not valid(path) then return log("matrix "..label.." no path object") end
+        local okL,len=pcall(function() return path:GetPathLength() end)
+        log(("matrix %s from=%s to=%s count=%d length=%s"):format(label,f(from),f(to),#path.PathPoints,
+            okL and type(len)=="number" and tostring(math.floor(len)) or "?"))
+    end
+    q("A raw+pawn",start,dest,a)
+    q("B proj+pawn",proj,dest,a)
+    q("C proj+noctx",proj,dest,nil)
+    q("D reverse+noctx",dest,proj,nil)
+    q("E player->dest",pp,dest,nil)
+    q("F player->suspect",pp,proj,nil)
+end
+
 local function plan(a,player)
     local nav=StaticFindObject("/Script/NavigationSystem.Default__NavigationSystemV1")
     if not valid(nav) then return log("no navigation system") end
     local start=point(a:K2_GetActorLocation())
     local origin=point(player:K2_GetActorLocation())
     local theta=math.atan(start.Y-origin.Y,start.X-origin.X)
+    local function fmt(v)
+        return v and v.X and ("%.0f,%.0f,%.0f"):format(v.X,v.Y,v.Z) or "-"
+    end
+    -- Diagnostics: which navigation system answers, and is the suspect on the navmesh at all?
+    safe(function()
+        log("nav system="..id(nav:GetNavigationSystem(a)).." start="..fmt(start))
+    end)
+    -- Pathfinding fails from the capsule center (about 83 cm above the floor).
+    -- Verified in game: the same query succeeds once start and destination are projected onto the navmesh.
+    local function snap(v)
+        local ok,proj=pcall(function()
+            local out={}
+            if nav:K2_ProjectPointToNavigation(a,v,out,nil,nil,{X=50,Y=50,Z=250}) and out.X then return point(out) end
+        end)
+        return ok and proj or nil
+    end
+    local floor=snap(start)
+    log("start projection onMesh="..tostring(floor~=nil).." projected="..fmt(floor))
+    if not floor then return log("suspect is off the navmesh") end
+    local center=start
+    start=floor
     local best,score=nil,0
-    local function consider(dest)
+    local function consider(dest,label)
+        local snapped=snap(dest)
+        if not snapped then return log(label.." reject: destination off navmesh dest="..fmt(dest)) end
+        dest=snapped
         local path=nav:FindPathToLocationSynchronously(a,start,dest,a,nil)
-        if not valid(path) then return end
+        if not valid(path) then return log(label.." reject: no path object dest="..fmt(dest)) end
         -- Struct array indices past the end may still produce a wrapper.
         -- Never use ipairs or probe for a nil sentinel on this TArray.
         local points=path.PathPoints
         local count=#points
-        if count<2 or count>32 then return end
+        local okP,partial=pcall(function() return path:IsPartial() end)
+        local okL,length=pcall(function() return path:GetPathLength() end)
+        local info=("%s dest=%s count=%d partial=%s length=%s"):format(label,fmt(dest),count,
+            okP and tostring(partial) or "?",okL and type(length)=="number" and tostring(math.floor(length)) or "?")
+        if count<2 or count>32 then return log(info.." reject: point count") end
         local pts={}
         for i=1,count do
             pts[i]=point(points[i])
@@ -215,14 +271,19 @@ local function plan(a,player)
         local tail=pts[#pts]
         local dx,dy=tail.X-start.X,tail.Y-start.Y
         local gain=dx*math.cos(theta)+dy*math.sin(theta)
-        local value=math.sqrt(dx*dx+dy*dy)+gain
-        if gain>=0 and dx*dx+dy*dy>160^2 and value>score then best,score=pts,value end
+        local reach=math.sqrt(dx*dx+dy*dy)
+        local value=reach+gain
+        info=info..(" tail=%s reach=%.0f gain=%.0f"):format(fmt(tail),reach,gain)
+        if gain<0 then return log(info.." reject: toward player") end
+        if reach<=160 then return log(info.." reject: too short") end
+        log(info.." ok value="..math.floor(value))
+        if value>score then best,score=pts,value end
     end
     for _,angle in ipairs({0,0.72,-0.72,1.45,-1.45}) do
         local dest=point(start)
         dest.X=start.X+650*math.cos(theta+angle)
         dest.Y=start.Y+650*math.sin(theta+angle)
-        consider(dest)
+        consider(dest,"long"..angle)
         if score>1100 then break end
     end
     if not best then
@@ -230,7 +291,7 @@ local function plan(a,player)
             local dest=point(start)
             dest.X=start.X+280*math.cos(theta+angle)
             dest.Y=start.Y+280*math.sin(theta+angle)
-            consider(dest)
+            consider(dest,"short"..angle)
         end
     end
     if not best then
@@ -238,11 +299,14 @@ local function plan(a,player)
             for i=1,5 do
                 local pos={}
                 if nav:K2_GetRandomReachablePointInRadius(a,start,pos,850,nil,nil) then
-                    if pos.X then consider(pos) else log("missing nav vector") break end
+                    if pos.X then consider(pos,"random"..i) else log("missing nav vector") break end
+                else
+                    log("random"..i.." reject: no reachable point")
                 end
             end
         end)
     end
+    if not best then safe(function() matrix(nav,a,center,player) end) end
     log("path points="..tostring(best and #best or 0))
     return best
 end
@@ -294,6 +358,9 @@ local function retreat(a,trial,n,d)
     end
     local status=ai:GetMoveStatus()
     log("route check status="..tostring(status).." active="..tostring(a:IsActiveForMovement()))
+    safe(function()
+        log("controller="..id(ai).." class="..id(ai:GetClass()).." pathFollowing="..id(ai.PathFollowingComponent))
+    end)
     if status~=0 or trial.steering then return end
     local pts=plan(a,trial.pawn)
     if not pts then return log("no reachable destination") end
@@ -322,12 +389,33 @@ local function watchMovement(a,trial)
         peak=math.max(peak,d)
         local equipped=id(a:GetEquippedWeapon())
         if equipped~="-" then trial.armed=true end
-        if n<10 or n%10==0 or a:IsArrested() or equipped~=trial.last then
+        if n<10 or n%10==0 or (a:IsArrested() and not trial.native) or equipped~=trial.last then
             log(("motion %s tick=%d displacement=%.0fcm peak=%.0fcm weapon=%s item=%s fake=%s pickup=%s surrender=%s arrest=%s controller=%s"):format(
                 trial.actor,n,d,peak,equipped,id(a:GetEquippedItem()),tostring(a.bIsFakeSurrender),
                 tostring(a.bPickingUpWeapon),tostring(a:IsSurrendered()),tostring(a:IsArrested()),id(a:GetController())))
         end
         trial.last=equipped
+        if trial.native then
+            -- Native free test: observe only, never issue movement.
+            local pick=tostring(a.bPickingUpWeapon)
+            local status="-"
+            safe(function() status=tostring(a:GetController():GetMoveStatus()) end)
+            local state=("arrest=%s surrender=%s exiting=%s pickup=%s draw=%s move=%s"):format(tostring(a:IsArrested()),
+                tostring(a:IsSurrendered()),tostring(a:IsExitingSurrender()),pick,tostring(a.bDrawingWeapon),status)
+            if state~=trial.state then
+                log(("native %s tick=%d displacement=%.0fcm %s"):format(trial.actor,n,d,state))
+                trial.state=state
+            end
+            if n>=300 then
+                log(("motion end %s peak=%.0fcm weaponObserved=%s fired=%s"):format(
+                    trial.actor,peak,tostring(trial.armed),tostring(trial.fired)))
+                current=nil
+                return
+            end
+            return ExecuteWithDelay(100,function()
+                ExecuteInGameThread(function() safe(function() sample(n+1) end) end)
+            end)
+        end
         if a:IsBeingArrested() or a:IsArrested() or (n>=10 and a:IsSurrendered()) then trial.interrupted=true end
         if not trial.interrupted then
             safe(function() retreat(a,trial,n,d) end)
@@ -417,6 +505,59 @@ bind(Key.F5,true,true)
 bind(Key.F7,false)
 -- Diagnostic recovery only. Never force a weapon or choose a different suspect.
 bind(Key.F8,true,false)
+
+-- Native free test: let the game's own free routine undo the arrest, then observe without intervening.
+for _,fn in ipairs({"/Script/ReadyOrNot.PlayerCharacter:LocalFreeFeed","/Script/ReadyOrNot.PlayerCharacter:Server_FreefeedMessage"}) do
+    safe(function()
+        RegisterHook(fn,function(context,freer,victim)
+            safe(function() log("free feed "..fn:match(":(.+)$").." freer="..id(freer:get()).." victim="..id(victim:get())) end)
+        end)
+        log("observing "..fn:match(":(.+)$"))
+    end)
+end
+RegisterKeyBind(Key.F6,{ModifierKey.SHIFT},function()
+    ExecuteInGameThread(function()
+        safe(function()
+            local pc
+            for _,p in ipairs(FindAllOf("PlayerController") or {}) do
+                if p:IsLocalPlayerController() then pc=p end
+            end
+            if not valid(pc) then return log("no player") end
+            local pawn=pc:K2_GetPawn()
+            if not valid(pawn) or not pawn:HasAuthority() then return log("no authority") end
+            if not StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):IsStandalone(pawn) then return log("offline only") end
+            if current then return log("another trial in progress") end
+            local target,d=nil,300
+            for _,a in ipairs(FindAllOf("SuspectCharacter") or {}) do
+                if valid(a) and a:IsArrested() and not a:IsArrestedAndDead() and not a:IsArrestedAndIncapacitated() then
+                    local r=distance(a,pawn)
+                    if r<d then target,d=a,r end
+                end
+            end
+            if not target then return log("native free: no conscious arrested suspect within 3m") end
+            sequence=sequence+1
+            local trial={actor=id(target),number=sequence,weapons=indexWeapons(),pawn=pawn,armed=false,fired=false,native=true}
+            log("NATIVE FREE "..trial.actor)
+            snapshot(target,0,true)
+            local ok,err=pcall(function() pawn:Server_InstaStartFree(target) end)
+            log("Server_InstaStartFree called ok="..tostring(ok).." "..tostring(err or ""))
+            if not ok then return end
+            current=trial
+            trial.target=target
+            released=trial -- lets Shift+F4 request surrender afterwards
+            safe(function() inspectCuffs(target,false) end)
+            watchMovement(target,trial)
+            ExecuteWithDelay(3000,function()
+                ExecuteInGameThread(function()
+                    if valid(target) then
+                        safe(function() snapshot(target,3000,false) end)
+                        safe(function() inspectCuffs(target,false) end)
+                    end
+                end)
+            end)
+        end)
+    end)
+end)
 RegisterKeyBind(Key.F4,{ModifierKey.SHIFT},function()
     ExecuteInGameThread(function()
         safe(function()
@@ -459,4 +600,4 @@ RegisterKeyBind(Key.F4,{ModifierKey.SHIFT},function()
         end)
     end)
 end)
-log("bounded nav ready: Shift+F4 recovery, Shift+F5 preserve surrender, Shift+F7 inspect, Shift+F8 unarmed release")
+log("native free ready: Shift+F6 native free, Shift+F4 recovery, Shift+F5 preserve surrender, Shift+F7 inspect, Shift+F8 unarmed release")
