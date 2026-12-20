@@ -106,10 +106,13 @@ end
 local function inspectCuffs(a,hide)
     local function inspect(actor,attached)
         local class = StaticFindObject("/Script/Engine.PrimitiveComponent")
-        for _,c in ipairs(actor:K2_GetComponentsByClass(class) or {}) do
+        for _,entry in ipairs(actor:K2_GetComponentsByClass(class) or {}) do
+            local c=entry
+            if entry.get then c=entry:get() end
             if valid(c) then
                 local mesh = "-"
                 if c:IsA("/Script/Engine.StaticMeshComponent") then mesh=id(c.StaticMesh) end
+                if c:IsA("/Script/Engine.SkeletalMeshComponent") then mesh=id(c:GetSkeletalMeshAsset()) end
                 local label = (id(c).." "..mesh):lower()
                 if attached or label:find("cuff") or label:find("ziptie") then
                     log("visual actor="..id(actor).." part="..id(c).." mesh="..mesh.." visible="..tostring(c:IsVisible()))
