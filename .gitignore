@@ -1,0 +1,8 @@
+*.log
+*.pak
+*.dll
+*.exe
+*.zip
+*.dmp
+.vscode/
+.idea/
