@@ -102,7 +102,71 @@ local function snapshot(a,ms,full)
     if full then custody(a) nearby(a) end
 end
 
-local function run(release,forceGun)
+-- Test release independently of the surrender-exit animation.
+local function inspectCuffs(a,hide)
+    local function inspect(actor,attached)
+        local class = StaticFindObject("/Script/Engine.PrimitiveComponent")
+        for _,c in ipairs(actor:K2_GetComponentsByClass(class) or {}) do
+            if valid(c) then
+                local mesh = "-"
+                if c:IsA("/Script/Engine.StaticMeshComponent") then mesh=id(c.StaticMesh) end
+                local label = (id(c).." "..mesh):lower()
+                if attached or label:find("cuff") or label:find("ziptie") then
+                    log("visual actor="..id(actor).." part="..id(c).." mesh="..mesh.." visible="..tostring(c:IsVisible()))
+                    if hide and c:IsVisible() and (attached or label:find("zipcuff") or label:find("ziptie")) then
+                        c:SetVisibility(false,false)
+                        log("hidden "..id(c))
+                    end
+                end
+            end
+        end
+    end
+    safe(function() inspect(a,false) end)
+    for _,class in ipairs({"PlacedZipcuffs","Zipcuffs"}) do
+        safe(function()
+            for _,c in ipairs(FindAllOf(class) or {}) do
+                if valid(c) and distance(a,c)<200 then
+                    local parent = c:GetAttachParentActor()
+                    log("near "..id(c).." parent="..id(parent).." owner="..id(c:GetOwner()))
+                    if valid(parent) and parent:GetAddress()==a:GetAddress() then inspect(c,true) end
+                end
+            end
+        end)
+    end
+end
+
+local function watchCustody(a,trial)
+    local last
+    local function sample(n)
+        if current~=trial then return end
+        if not valid(a) or id(a)~=trial.actor then current=nil return log("target gone") end
+        local state = ("arrest=%s complete=%s pre=%s busy=%s surrender=%s ready=%s eligible=%s canArrest=%s"):format(
+            tostring(a:IsArrested()),tostring(a.bArrestComplete),tostring(a.bPreArrested),
+            tostring(a:IsBeingArrested()),tostring(a:IsSurrendered()),tostring(a:IsSurrenderComplete()),
+            tostring(a:IsArrestCapable(trial.pawn)),tostring(a:CanArrest()))
+        if last~=state or n==240 then
+            log("watch "..trial.actor.." tick="..n.." "..state)
+            last=state
+        end
+        if a:IsArrested() and a.bArrestComplete and not a:IsBeingArrested() then
+            log("arrest restored "..trial.actor)
+            inspectCuffs(a,false)
+            current=nil
+        elseif n>=240 then
+            log("watch timeout")
+            current=nil
+        else
+            ExecuteWithDelay(250,function()
+                ExecuteInGameThread(function()
+                    if current==trial and valid(trial.pawn) then safe(function() sample(n+1) end) end
+                end)
+            end)
+        end
+    end
+    sample(0)
+end
+
+local function run(release,forceGun,preserve)
     local pc
     for _,p in ipairs(FindAllOf("PlayerController") or {}) do
         if p:IsLocalPlayerController() then pc=p end
@@ -122,7 +186,8 @@ local function run(release,forceGun)
     if not target then return log("no conscious arrested suspect within 3m") end
     log((release and "TRIAL " or "BASELINE ")..id(target))
     snapshot(target,0,true)
-    if not release then return end
+    if not release then return inspectCuffs(target,false) end
+    if preserve and not target:IsSurrendered() then return log("requires surrender") end
     if target.bArrestComplete~=true or target.bArrestedAsRagdoll or target:IsBeingArrested() then
         return log("unsupported arrest state")
     end
@@ -137,6 +202,12 @@ local function run(release,forceGun)
         target.bArrestComplete=true
         current=nil
         return log("still arrested; flag restored")
+    end
+    if preserve then
+        trial.pawn=pawn
+        log("preserving surrender "..trial.actor)
+        safe(function() inspectCuffs(target,true) end)
+        return watchCustody(target,trial)
     end
     if target:IsSurrendered() and target:CanExitSurrender() then
         local mode
@@ -165,12 +236,13 @@ local function run(release,forceGun)
         end)
     end
 end
-local function bind(key,release,forceGun)
+local function bind(key,release,forceGun,preserve)
     RegisterKeyBind(key,{ModifierKey.SHIFT},function()
-        ExecuteInGameThread(function() safe(function() run(release,forceGun) end) end)
+        ExecuteInGameThread(function() safe(function() run(release,forceGun,preserve) end) end)
     end)
 end
+bind(Key.F5,true,false,true)
 bind(Key.F6,true,true)
 bind(Key.F7,false)
 bind(Key.F8,true)
-log("weapon trace ready: Shift+F6 force Gun, Shift+F7 inspect, Shift+F8 release")
+log("custody ready: Shift+F5 preserve surrender, Shift+F6 force Gun, Shift+F7 inspect, Shift+F8 release")
