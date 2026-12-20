@@ -7,7 +7,7 @@ This branch replaces the gun experiment and the random exit. Shift+F6 is unbound
 1. Have teammates hold out of sight. Restrain a conscious suspect who surrendered while standing or kneeling. Secure nearby weapons.
 2. Stand within three meters, face an open route behind the suspect and press Shift+F8 once.
 3. Back away without issuing commands for about 30 seconds. Observe whether the suspect gets up, walks, runs, stays still, surrenders again or draws anything.
-4. If the suspect remains idle after 15 seconds, Shift+F4 requests surrender from the same tracked unarmed suspect before the observation window ends. Mark this intervention in test results.
+4. After observing movement, approach within 10 meters of the last released unarmed suspect. Shift+F4 requests surrender and starts a 60-second re-arrest observation. It can be used after the movement window ends. Attempt a normal arrest after the surrender animation finishes.
 5. Filter UE4SS.log for RescueProbe. Record any equipment events, firing events, motion samples, route requests and errors. Report visible cuffs separately.
 
 ## Interpreting the trace

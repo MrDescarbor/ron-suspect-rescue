@@ -28,6 +28,7 @@ end
 
 local base = "/Script/ReadyOrNot.ReadyOrNotCharacter:"
 local current, sequence = nil, 0
+local released
 local function observe(event)
     safe(function()
         RegisterHook(base..event,function(context,arg)
@@ -202,13 +203,15 @@ local function plan(a,player)
     local function consider(dest)
         local path=nav:FindPathToLocationSynchronously(a,start,dest,a,nil)
         if not valid(path) then return end
+        -- Struct array indices past the end may still produce a wrapper.
+        -- Never use ipairs or probe for a nil sentinel on this TArray.
+        local points=path.PathPoints
+        local count=#points
+        if count<2 or count>32 then return end
         local pts={}
-        for _,e in ipairs(path.PathPoints) do
-            local v=e
-            if e.get then v=e:get() end
-            pts[#pts+1]=point(v)
+        for i=1,count do
+            pts[i]=point(points[i])
         end
-        if #pts<2 then return end
         local tail=pts[#pts]
         local dx,dy=tail.X-start.X,tail.Y-start.Y
         local gain=dx*math.cos(theta)+dy*math.sin(theta)
@@ -375,6 +378,7 @@ local function run(release,preserve)
         if not valid(target:GetController()) then return log("no AI controller") end
     end
     local trial={actor=id(target),number=sequence,weapons=indexWeapons(),pawn=pawn,armed=false,fired=false}
+    released=nil
     current=trial
     target.bArrestComplete=false
     if target:IsArrested() then
@@ -399,6 +403,7 @@ local function run(release,preserve)
     end
     log("unarmed Default exit accepted lock="..tostring(target.bMovementLocked))
     safe(function() inspectCuffs(target,true) end)
+    released=trial
     trial.unarmed=true
     trial.target=target
     watchMovement(target,trial)
@@ -415,16 +420,43 @@ bind(Key.F8,true,false)
 RegisterKeyBind(Key.F4,{ModifierKey.SHIFT},function()
     ExecuteInGameThread(function()
         safe(function()
-            local t=current
-            if not t or not t.unarmed or not valid(t.pawn) or not valid(t.target) then return log("no active release") end
+            local t=released
+            if not t or not valid(t.pawn) or not valid(t.target) then return log("no released suspect") end
             local a=t.target
-            if not a:IsArrested() and not a:IsBeingArrested() and not a:IsSurrendered()
-                and not valid(a:GetEquippedWeapon()) and id(a)==t.actor then
-                t.interrupted=true
-                a:Surrender()
-                log("requested surrender "..t.actor)
+            if current and current~=t and current.source~=t then return log("another trial in progress") end
+            if not t.pawn:HasAuthority() or not StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):IsStandalone(t.pawn) then return end
+            if id(a)~=t.actor or distance(a,t.pawn)>1000
+                or a:IsArrested() or a:IsBeingArrested() or valid(a:GetEquippedWeapon()) then
+                return log("recovery requires the last active unarmed target within 10m")
             end
+            t.interrupted=true
+            if current and current.source==t and current.pending then return log("recovery pending") end
+            local recovery={actor=t.actor,pawn=t.pawn,weapons=t.weapons,source=t,pending=true}
+            current=recovery
+            local function request(attempt)
+                if current~=recovery or not valid(a) or not valid(t.pawn) or id(a)~=t.actor then return end
+                recovery.pending=false
+                if a:IsArrested() or a:IsBeingArrested() or valid(a:GetEquippedWeapon())
+                    or distance(a,t.pawn)>1000 then current=nil return end
+                if a:IsSurrendered() then
+                    log("surrender confirmed "..t.actor)
+                    return watchCustody(a,recovery)
+                end
+                if attempt>4 then
+                    current=nil
+                    return log("surrender unconfirmed; Shift+F4 can retry")
+                end
+                if not a:IsExitingSurrender() then
+                    a:Surrender()
+                    log("recovery attempt "..attempt)
+                end
+                recovery.pending=true
+                ExecuteWithDelay(1250,function()
+                    ExecuteInGameThread(function() safe(function() request(attempt+1) end) end)
+                end)
+            end
+            request(1)
         end)
     end)
 end)
-log("nav unarmed ready: Shift+F5 preserve surrender, Shift+F7 inspect, Shift+F8 unarmed release")
+log("bounded nav ready: Shift+F4 recovery, Shift+F5 preserve surrender, Shift+F7 inspect, Shift+F8 unarmed release")
