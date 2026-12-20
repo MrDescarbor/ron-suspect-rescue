@@ -27,3 +27,13 @@ Use single-player Quick Play. Keep teammates out of sight and avoid nearby loose
 Filter UE4SS.log for [RescueProbe]. Match the target actor name to OnItemEquipped events before restraint and after release. Check the item identity against nearby world actors, ownership, evidence state and the fire event. Distances are measured from the suspect in centimeters. Sample times are requested delays from scheduling, not frame-accurate timestamps.
 
 An unchanged gun on the floor while a second weapon fires rules out picking up that object directly. A different actor name alone cannot distinguish a newly spawned weapon from a conversion of a pickup into an inventory item. A missing actor can reflect distance, actor destruction, collection or a different class. A successful exit is not proof of a shot.
+
+## Forced branch test
+
+**Shift+F6** requests the Gun exit directly on the diagnostic branch. Use this in place of Shift+F8 on a fresh target. The key bypasses the native choice of exit type. It does not create a weapon or call a pickup function. This test shows what the Gun path can do, not how often the game chooses it.
+
+For each trial the script indexes BaseWeapon names and owners immediately before release. On equipment and firing events, ownerBefore reports the previous owner, a dash for an existing unowned actor, or untracked for an object absent from the index. An untracked object alone does not prove a spawn.
+
+## Natural exit observations
+
+Two subsequent targets originally carried a Makarov and a P250 respectively. Both selected None. The original P250 remained unowned 75 cm from the second target. No equip or fire event from either target was observed during the 25-second windows. The first target retained visible cuffs and could not be arrested again. See issue #4.

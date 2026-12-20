@@ -38,7 +38,9 @@ local function observe(event)
                 if not focus and event ~= "PickupEvidence" then
                     if event ~= "OnItemEquipped" or not a:IsA("/Script/ReadyOrNot.SuspectCharacter") then return end
                 end
-                log(event.." actor="..id(a).." object="..id(arg:get()))
+                local name = id(arg:get())
+                local prior = focus and current.weapons[name] or nil
+                log(event.." actor="..id(a).." object="..name.." ownerBefore="..(prior or "untracked"))
             end)
         end)
         log("observing "..event)
@@ -48,6 +50,28 @@ for _,event in ipairs({"OnItemEquipped","OnEquippedWeaponFire","OnEquippedWeapon
     observe(event)
 end
 
+local function indexWeapons()
+    local index = {}
+    for _,w in ipairs(FindAllOf("BaseWeapon") or {}) do
+        if valid(w) then index[id(w)]=id(w:GetOwner()) end
+    end
+    return index
+end
+
+local function custody(a)
+    safe(function()
+        log("custody complete="..tostring(a.bArrestComplete).." pre="..tostring(a.bPreArrested)
+            .." canArrest="..tostring(a:CanArrest()).." preCuffs="..id(a.PreArrestCuffsActor))
+    end)
+    safe(function()
+        for _,c in ipairs(FindAllOf("PlacedZipcuffs") or {}) do
+            if valid(c) and distance(a,c)<200 then
+                log("cuffs "..id(c).." parent="..id(c:GetAttachParentActor()).." owner="..id(c:GetOwner()))
+            end
+        end
+    end)
+end
+
 local function nearby(a)
     for _,class in ipairs({"EvidenceActor","PickupWeaponActor","BaseWeapon","CollectedEvidenceActor"}) do
         safe(function()
@@ -55,7 +79,7 @@ local function nearby(a)
             for _,obj in ipairs(FindAllOf(class) or {}) do
                 if valid(obj) and not obj:IsActorBeingDestroyed() then
                     local d = distance(a,obj)
-                    if d <= 2500 then
+                    if d <= 2500 and (class ~= "BaseWeapon" or not valid(obj:GetOwner()) or id(obj:GetOwner())==id(a)) then
                         local s = id(obj).."@"..math.floor(d).."cm owner="..id(obj:GetOwner())
                         if class == "EvidenceActor" then
                             local ok,state = pcall(function() return obj:GetEvidenceState() end)
@@ -75,10 +99,10 @@ local function snapshot(a,ms,full)
     log(("%dms %s arrest=%s surrender=%s draw=%s pickup=%s fake=%s equipped=%s item=%s"):format(
         ms,id(a),tostring(a:IsArrested()),tostring(a:IsSurrendered()),tostring(a.bDrawingWeapon),
         tostring(a.bPickingUpWeapon),tostring(a.bIsFakeSurrender),id(a:GetEquippedWeapon()),id(a:GetEquippedItem())))
-    if full then nearby(a) end
+    if full then custody(a) nearby(a) end
 end
 
-local function run(release)
+local function run(release,forceGun)
     local pc
     for _,p in ipairs(FindAllOf("PlayerController") or {}) do
         if p:IsLocalPlayerController() then pc=p end
@@ -103,7 +127,10 @@ local function run(release)
         return log("unsupported arrest state")
     end
     sequence=sequence+1
-    local trial={actor=id(target),number=sequence}
+    if forceGun and enums.ESurrenderExitType[2]~="ESurrenderExitType::Gun" then
+        return log("Gun mode unavailable")
+    end
+    local trial={actor=id(target),number=sequence,weapons=indexWeapons()}
     current=trial
     target.bArrestComplete=false
     if target:IsArrested() then
@@ -112,7 +139,13 @@ local function run(release)
         return log("still arrested; flag restored")
     end
     if target:IsSurrendered() and target:CanExitSurrender() then
-        local mode=target:DetermineSurrenderExitType()
+        local mode
+        if forceGun then
+            mode=2
+            log("FORCED Gun experiment")
+        else
+            mode=target:DetermineSurrenderExitType()
+        end
         log("exit mode="..tostring(mode).." "..tostring(enums.ESurrenderExitType[mode]))
         log("exit result="..tostring(target:SurrenderExit(mode,pawn:K2_GetActorLocation())))
     end
@@ -132,11 +165,12 @@ local function run(release)
         end)
     end
 end
-local function bind(key,release)
+local function bind(key,release,forceGun)
     RegisterKeyBind(key,{ModifierKey.SHIFT},function()
-        ExecuteInGameThread(function() safe(function() run(release) end) end)
+        ExecuteInGameThread(function() safe(function() run(release,forceGun) end) end)
     end)
 end
+bind(Key.F6,true,true)
 bind(Key.F7,false)
 bind(Key.F8,true)
-log("weapon trace ready: Shift+F7 inspect, Shift+F8 release")
+log("weapon trace ready: Shift+F6 force Gun, Shift+F7 inspect, Shift+F8 release")
