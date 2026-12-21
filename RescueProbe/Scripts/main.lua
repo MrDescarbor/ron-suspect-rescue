@@ -6,6 +6,15 @@ local function safe(fn)
     if not ok then log("error: "..tostring(result)) end
     return ok and result
 end
+-- Run fn on the game thread after ms. Scheduling from the async thread raced the Lua registry
+-- ("Ref was not function") and killed the watcher, so prefer the game-thread timer when present.
+local function later(ms,fn)
+    if ExecuteInGameThreadWithDelay and pcall(ExecuteInGameThreadWithDelay,ms,function() safe(fn) end) then
+        return
+    else
+        ExecuteWithDelay(ms,function() ExecuteInGameThread(function() safe(fn) end) end)
+    end
+end
 local function id(a)
     return valid(a) and a:GetFName():ToString() or "-"
 end
@@ -15,7 +24,47 @@ local function distance(a,b)
 end
 
 local enums = {}
-for _,name in ipairs({"ESurrenderExitType","EEvidenceActorState"}) do
+-- Whether each suspect's controller currently holds a combat activity; the watcher logs changes.
+local combatState = {}
+-- Store scalar observations only. A destroyed activity can pass IsValid().
+local function namedObject(obj)
+    local name=id(obj)
+    return name~="-" and name~="None" and name~=""
+end
+local function phase(a,where)
+    local c=a:GetController()
+    if not valid(c) then return end
+    local key=id(a)
+    local obj=c.CombatActivity
+    local has=namedObject(obj)
+    local state=("controller=%s combat=%s surrender=%s complete=%s binding=%s arrested=%s exit=%s fake=%s weapon=%s"):format(
+        id(c),id(obj),tostring(a:IsSurrendered()),tostring(a:IsSurrenderComplete()),
+        tostring(a:IsBeingArrested()),tostring(a:IsArrested()),tostring(a:IsExitingSurrender()),
+        tostring(a.bIsFakeSurrender),id(a:GetEquippedWeapon()))
+    local old=combatState[key]
+    if where~="poll" or not old or old.state~=state then
+        local event=old and old.has~=has and (has and "GAINED" or "LOST") or "STATE"
+        log("COMBAT "..event.." "..key.." "..where.." "..state)
+        combatState[key]={has=has,state=state}
+    end
+end
+local function phaseHook(class,method)
+    local function report(ctx,side)
+        safe(function()
+            local a=ctx:get()
+            if valid(a) and a:IsA("/Script/ReadyOrNot.SuspectCharacter") then phase(a,side..method) end
+        end)
+    end
+    safe(function()
+        RegisterHook("/Script/ReadyOrNot."..class..":"..method,
+            function(ctx) report(ctx,"before:") end,function(ctx) report(ctx,"after:") end)
+        log("phase hook "..method)
+    end)
+end
+for _,name in ipairs({"Surrender","SurrenderExit","OnSurrenderMontageEnded"}) do phaseHook("CyberneticCharacter",name) end
+for _,name in ipairs({"Arrest","ArrestComplete","CancelArrest"}) do phaseHook("ReadyOrNotCharacter",name) end
+
+for _,name in ipairs({"ESurrenderExitType","EEvidenceActorState","EAIAwarenessState"}) do
     safe(function()
         local e = StaticFindObject("/Script/ReadyOrNot."..name)
         enums[name] = {}
@@ -197,10 +246,8 @@ local function watchCustody(a,trial)
             log("watch timeout")
             current=nil
         else
-            ExecuteWithDelay(250,function()
-                ExecuteInGameThread(function()
-                    if current==trial and valid(trial.pawn) then safe(function() sample(n+1) end) end
-                end)
+            later(250,function()
+                if current==trial and valid(trial.pawn) then sample(n+1) end
             end)
         end
     end
@@ -353,16 +400,104 @@ local function steer(a,trial,pts)
             previous=point(here)
         end
         if steps>=240 or stalled>=3 then return log("steering stopped steps="..steps) end
-        ExecuteWithDelay(20,function()
-            ExecuteInGameThread(function() safe(advance) end)
-        end)
+        later(20,advance)
+
     end
     log("steering started")
     advance()
 end
 
+-- Give the native PickupItemActivity for the nearest real, unowned weapon on the floor.
+-- The game walks the suspect there and equips that same weapon object; nothing is spawned.
+local function givePickup(a,radius,tag)
+    local gun,best=nil,radius
+    for _,w in ipairs(FindAllOf("BaseWeapon") or {}) do
+        if valid(w) and not w:IsActorBeingDestroyed() and not valid(w:GetOwner()) then
+            local r=distance(a,w)
+            if r<best then gun,best=w,r end
+        end
+    end
+    if not gun then log(tag..": no unowned weapon within "..math.floor(radius/100).."m") return end
+    local mgr=FindFirstOf("ActivityManager")
+    local cls=StaticFindObject("/Script/ReadyOrNot.PickupItemActivity")
+    if not valid(mgr) or not valid(cls) then log(tag..": manager="..id(mgr).." class="..id(cls)) return end
+    local c=a:GetController()
+    local act=mgr:CreateActivity(c,cls,FText("Pick up weapon"),0)
+    if not valid(act) then log(tag..": CreateActivity returned nothing") return end
+    act.PickupItem=gun
+    safe(function() act.SearchRadius=math.max(act.SearchRadius or 0,best+200) end)
+    safe(function() act:SetLocation(gun:K2_GetActorLocation(),true,{X=50,Y=50,Z=250}) end)
+    local given=mgr:GiveActivityTo(act,a,true,false)
+    log(("%s %s target=%s@%.0fcm given=%s"):format(tag,id(act),id(gun),best,tostring(given)))
+    if given then return gun,act end
+end
+
+-- Restraint leaves the controller deaf and blind on some builds; restore senses, then hand over the
+-- controller's own combat activity so native combat logic decides whether and how to fight.
+local function senses(a,tag)
+    safe(function()
+        local c=a:GetController()
+        log(tag.." senses disabled="..tostring(c.bDisableSensePerception).." tracked="..id(c:GetTrackedTarget()))
+        if c.bDisableSensePerception then
+            c.bDisableSensePerception=false
+            log(tag.." senses restored")
+        end
+    end)
+end
+-- A real pickup is required. Never enqueue, cache, or construct combat activities.
+local function restoreCombat(a,t)
+    if current~=t or t.rebindTried or t.interrupted or t.fired or not t.engaged
+        or not valid(t.pawn) or not valid(a) or id(a)~=t.actor then return "stale" end
+    if not t.pawn:HasAuthority() or not StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):IsStandalone(t.pawn) then
+        return "offline only"
+    end
+    local gun=a:GetEquippedWeapon()
+    if not namedObject(gun) or not namedObject(t.gun) or gun:GetAddress()~=t.gun:GetAddress()
+        or id(gun)~=t.gunName or gun:IsActorBeingDestroyed() then return "weapon mismatch" end
+    if a:IsArrested() or a:IsBeingArrested() or a:IsSurrendered() or a:IsActorBeingDestroyed()
+        or a.bIsFakeSurrender or not a:IsActiveForMovement() then return "inactive" end
+    local c=a:GetController()
+    if not valid(c) or c:IsActorBeingDestroyed() or id(c)~=t.controllerName then return "controller changed" end
+    if namedObject(c.CombatActivity) or namedObject(c:GetCombatActivity()) then return "already active" end
+    if a.bPickingUpWeapon or a:IsExitingSurrender() or c:GetActivityQueueCount()~=0
+        or namedObject(c.CurrentActivity) then return "busy" end
+    t.rebindTried=true
+    phase(a,"before:rebind")
+    c:UnPossess()
+    if valid(a) and not valid(a:GetController()) and valid(c) and not c:IsActorBeingDestroyed() then
+        c:Possess(a)
+    end
+    if not valid(a) or not valid(a:GetController()) then return "controller missing" end
+    phase(a,"after:rebind")
+    return namedObject(a:GetController().CombatActivity) and "restored" or "no combat"
+end
+
+local function engage(a,t)
+    senses(a,"pickup")
+    phase(a,"pickupComplete")
+    local function attempt(n)
+        local result=restoreCombat(a,t)
+        log("auto combat "..t.actor.." attempt="..n.." result="..result)
+        if result=="busy" and n<6 then
+            later(500,function() attempt(n+1) end)
+        elseif result=="restored" or result=="already active" then
+            for _,ms in ipairs({500,2000,5000,10000,20000}) do
+                later(ms,function()
+                    if current~=t or not valid(a) or id(a)~=t.actor then return end
+                    local c=a:GetController()
+                    if not valid(c) then return end
+                    local tag="combat+"..ms
+                    brain(a,tag)
+                    log(tag.." active="..tostring(a:IsActiveForCombat()).." tracked="..id(c:GetTrackedTarget()).." fired="..tostring(t.fired))
+                end)
+            end
+        end
+    end
+    later(1200,function() attempt(1) end)
+end
+
 local function retreat(a,trial,n,d)
-    if n~=20 and n~=50 and n~=80 then return end
+    if n~=20 and n~=50 and n~=80 and n~=110 and n~=140 then return end
     log(("route gate tick=%d armed=%s fired=%s validPlayer=%s distance=%.0f busy=%s exiting=%s drawing=%s lock=%s"):format(
         n,tostring(trial.armed),tostring(trial.fired),tostring(valid(trial.pawn)),d,
         tostring(a:IsBeingArrested()),tostring(a:IsExitingSurrender()),tostring(a.bDrawingWeapon),tostring(a.bMovementLocked)))
@@ -380,7 +515,35 @@ local function retreat(a,trial,n,d)
     safe(function()
         log("controller="..id(ai).." class="..id(ai:GetClass()).." pathFollowing="..id(ai.PathFollowingComponent))
     end)
+    if trial.pickup then
+        -- GiveActivityTo can return true while the activity never runs; verify progress and retry.
+        local gun=trial.gun
+        local gone=not valid(gun) or valid(gun:GetOwner())
+        local r=gone and -1 or distance(a,gun)
+        log(("pickup check try=%d gun=%s gone=%s range=%.0f start=%.0f act=%s current=%s"):format(trial.tries,id(gun),
+            tostring(gone),r,trial.gunStart,tostring(valid(trial.act)),id(ai.CurrentActivity)))
+        if gone or r<trial.gunStart-50 then return end
+        if trial.tries<3 then
+            trial.tries=trial.tries+1
+            local g,act=givePickup(a,1200,"retry pickup")
+            if g then trial.gunName=id(g) trial.gun,trial.act,trial.gunStart=g,act,distance(a,g) return end
+        end
+        log("pickup stalled; falling back to flee")
+        trial.pickup=false
+    end
     if status~=0 or trial.steering then return end
+    -- Decide once: go for a real dropped weapon nearby, otherwise flee from the player.
+    if not trial.decided then
+        trial.decided=true
+        senses(a,"release")
+        local g,act=givePickup(a,1200,"auto pickup")
+        if g then
+            trial.controllerName=id(ai)
+            trial.gunName=id(g)
+            trial.pickup,trial.gun,trial.act,trial.tries,trial.gunStart=true,g,act,1,distance(a,g)
+            return
+        end
+    end
     local pts=plan(a,trial.pawn)
     if not pts then return log("no reachable destination") end
     local dest=pts[#pts]
@@ -415,6 +578,12 @@ local function watchMovement(a,trial)
         end
         trial.last=equipped
         if n==1 or n==20 or n==50 or n==100 or n==200 then brain(a,"tick="..n) end
+        -- After a native pickup completes, hand over the controller's combat activity once.
+        if trial.pickup and equipped~="-" and not a.bPickingUpWeapon and not trial.engaged then
+            trial.engaged=true
+            log("pickup complete with "..equipped)
+            engage(a,trial)
+        end
         if trial.native then
             -- Native free test: observe only, never issue movement.
             local pick=tostring(a.bPickingUpWeapon)
@@ -432,9 +601,8 @@ local function watchMovement(a,trial)
                 current=nil
                 return
             end
-            return ExecuteWithDelay(100,function()
-                ExecuteInGameThread(function() safe(function() sample(n+1) end) end)
-            end)
+            return later(100,function() sample(n+1) end)
+
         end
         if a:IsBeingArrested() or a:IsArrested() or (n>=10 and a:IsSurrendered()) then trial.interrupted=true end
         if not trial.interrupted then
@@ -446,9 +614,8 @@ local function watchMovement(a,trial)
             current=nil
             return
         end
-        ExecuteWithDelay(100,function()
-            ExecuteInGameThread(function() safe(function() sample(n+1) end) end)
-        end)
+        later(100,function() sample(n+1) end)
+
     end
     sample(0)
 end
@@ -488,7 +655,9 @@ local function run(release,preserve)
     local trial={actor=id(target),number=sequence,weapons=indexWeapons(),pawn=pawn,armed=false,fired=false}
     released=nil
     current=trial
+    safe(function() phase(target,"before:release") end)
     target.bArrestComplete=false
+    safe(function() phase(target,"after:releaseFlag") end)
     if target:IsArrested() then
         target.bArrestComplete=true
         current=nil
@@ -501,7 +670,12 @@ local function run(release,preserve)
         return watchCustody(target,trial)
     end
     local ok,accepted=pcall(function()
-        if not target:CanExitSurrender() then return false end
+        local can=target:CanExitSurrender()
+        log("exit gate can="..tostring(can).." complete="..tostring(target:IsSurrenderComplete())
+            .." exiting="..tostring(target:IsExitingSurrender()).." everFake="..tostring(target.bHasEverFakeSurrendered)
+            .." anim="..tostring(target.bHasPlayedSurrenderAnim).." playing="..tostring(target.bIsPlayingSurrenderAnim)
+            .." since="..tostring(target.TimeSurrendered))
+        -- Probe: try the Default exit even when the gate says no, to learn whether the gate is the only blocker.
         return target:SurrenderExit(1,pawn:K2_GetActorLocation())
     end)
     if not ok or not accepted then
@@ -567,13 +741,11 @@ RegisterKeyBind(Key.F6,{ModifierKey.SHIFT},function()
             released=trial -- lets Shift+F4 request surrender afterwards
             safe(function() inspectCuffs(target,false) end)
             watchMovement(target,trial)
-            ExecuteWithDelay(3000,function()
-                ExecuteInGameThread(function()
-                    if valid(target) then
-                        safe(function() snapshot(target,3000,false) end)
-                        safe(function() inspectCuffs(target,false) end)
-                    end
-                end)
+            later(3000,function()
+                if valid(target) then
+                    safe(function() snapshot(target,3000,false) end)
+                    safe(function() inspectCuffs(target,false) end)
+                end
             end)
         end)
     end)
@@ -612,9 +784,8 @@ RegisterKeyBind(Key.F4,{ModifierKey.SHIFT},function()
                     log("recovery attempt "..attempt)
                 end
                 recovery.pending=true
-                ExecuteWithDelay(1250,function()
-                    ExecuteInGameThread(function() safe(function() request(attempt+1) end) end)
-                end)
+                later(1250,function() request(attempt+1) end)
+
             end
             request(1)
         end)
@@ -695,6 +866,7 @@ local function watchPickups()
             if valid(a) then
                 local key=id(a)
                 seen[key]=true
+                safe(function() phase(a,"poll") end)
                 local now=a.bPickingUpWeapon==true
                 if now and not picking[key] then
                     log(("PICKUP START %s surrender=%s arrest=%s fake=%s exiting=%s equipped=%s item=%s controller=%s"):format(
@@ -708,11 +880,12 @@ local function watchPickups()
                 picking[key]=now or nil
             end
         end
+        for key in pairs(combatState) do if not seen[key] then combatState[key]=nil end end
         for key in pairs(picking) do if not seen[key] then picking[key]=nil end end
     end)
-    ExecuteWithDelay(250,function() ExecuteInGameThread(watchPickups) end)
+    later(250,watchPickups)
 end
-ExecuteWithDelay(5000,function() ExecuteInGameThread(watchPickups) end)
+later(5000,watchPickups)
 
 -- Experiments on the last released suspect. Both hand control back to native AI and only observe.
 local function releasedTarget(tag)
@@ -735,21 +908,6 @@ local function observeNative(a,t,tag)
     watchMovement(a,trial)
 end
 
--- Shift+F10: clear bStopDecisionMaking so the native decision loop can run again.
-RegisterKeyBind(Key.F10,{ModifierKey.SHIFT},function()
-    ExecuteInGameThread(function()
-        safe(function()
-            local a,t=releasedTarget("resume AI")
-            if not a then return end
-            local c=a:GetController()
-            brain(a,"resume before")
-            c.bStopDecisionMaking=false
-            brain(a,"resume after")
-            observeNative(a,t,"resume AI")
-        end)
-    end)
-end)
-
 -- Shift+F11: give the native PickupItemActivity for the nearest real, unowned weapon on the floor.
 RegisterKeyBind(Key.F11,{ModifierKey.SHIFT},function()
     ExecuteInGameThread(function()
@@ -757,31 +915,15 @@ RegisterKeyBind(Key.F11,{ModifierKey.SHIFT},function()
             local a,t=releasedTarget("pickup activity")
             if not a then return end
             if valid(a:GetEquippedWeapon()) then return log("pickup activity: suspect already holds a weapon") end
-            local gun,best=nil,1500
-            for _,w in ipairs(FindAllOf("BaseWeapon") or {}) do
-                if valid(w) and not w:IsActorBeingDestroyed() and not valid(w:GetOwner()) then
-                    local r=distance(a,w)
-                    if r<best then gun,best=w,r end
-                end
-            end
-            if not gun then return log("pickup activity: no unowned weapon within 15m") end
-            local mgr=FindFirstOf("ActivityManager")
-            local cls=StaticFindObject("/Script/ReadyOrNot.PickupItemActivity")
-            if not valid(mgr) or not valid(cls) then return log("pickup activity: manager="..id(mgr).." class="..id(cls)) end
-            local c=a:GetController()
             brain(a,"pickup before")
-            local act=mgr:CreateActivity(c,cls,FText("Pick up weapon"),0)
-            if not valid(act) then return log("pickup activity: CreateActivity returned nothing") end
-            act.PickupItem=gun
-            safe(function() act.SearchRadius=math.max(act.SearchRadius or 0,best+200) end)
-            safe(function() act:SetLocation(gun:K2_GetActorLocation(),true,{X=50,Y=50,Z=250}) end)
-            local given=mgr:GiveActivityTo(act,a,true,false)
-            log(("pickup activity %s target=%s@%.0fcm given=%s pickupItem=%s"):format(
-                id(act),id(gun),best,tostring(given),id(act.PickupItem)))
+            local gun=givePickup(a,1500,"pickup activity")
+            if not gun then return end
             brain(a,"pickup after")
             observeNative(a,t,"pickup activity")
+            current.gun,current.gunName,current.controllerName=gun,id(gun),id(a:GetController())
+            current.pickup=true
         end)
     end)
 end)
 
-log("AI experiments ready: Shift+F10 resume AI, Shift+F11 native pickup activity, Shift+F9 dump classes, pickup watcher on, Shift+F8 release, Shift+F4 recovery, Shift+F6 native free, Shift+F5 preserve surrender, Shift+F7 inspect")
+log("auto combat ready: Shift+F8 release, pickup and restore; F10/F12 experiments disabled")

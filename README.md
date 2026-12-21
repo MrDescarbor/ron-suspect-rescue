@@ -2,14 +2,14 @@
 
 An experimental UE4SS Lua mod for single-player missions. The goal is for suspects to free restrained allies, then have the freed suspect look for a dropped weapon.
 
-**Experimental branch.** See the [unarmed release test](docs/unarmed.md). Shift+F8 attempts to release the nearest eligible suspect within three meters; in the latest trial the released suspect stood up and ran about 7 m away from the player along a navigation path. Shift+F6 now calls the game's native free routine as an observation-only test; it had no effect on an AI suspect. Other suspects do not perform rescues yet. The script observes nearby pickups and leaves weapon behavior to the game.
+**Experimental branch.** Shift+F8 releases a surrendered, restrained suspect within three meters. The suspect tries to recover a real unowned weapon within 12 meters or flee if no weapon is available. After pickup the probe can restore native combat by re-binding the original controller. See the [combat activity investigation](docs/combat-lifecycle.md) and [escape tests](docs/unarmed.md). Ally rescues are still in development.
 
 ## Try the probe
 
 1. Start with a working UE4SS installation. The first test used UE4SS 4.0.0 and Steam build 27084019.
 2. Close the game. Copy the entire [RescueProbe](RescueProbe) folder into the game directory under `ReadyOrNot/Binaries/Win64/ue4ss/Mods/`.
 3. Start a single-player Quick Play mission. Avoid Commander saves while scoring and arrest bookkeeping remain untested.
-4. Restrain a conscious suspect. Leave their dropped weapon on the ground and order teammates to hold out of sight.
+4. Restrain a conscious suspect who has surrendered. Leave their dropped weapon on the ground and order teammates to hold out of sight.
 5. Stand within three meters, press **Shift+F8** once, then back away. Watch for about 30 seconds. The suspect may become hostile immediately.
 6. Check `UE4SS.log` for lines tagged `[RescueProbe]`. To uninstall, close the game and remove only the RescueProbe folder.
 
@@ -25,7 +25,7 @@ In two forced Gun trials, the native fake surrender path equipped a different si
 
 ## Road to the first playable build
 
-- Prevent the rescue path from granting a fake surrender sidearm.
+- Check weapon identity, pickup range and escape behavior across maps.
 - Let an unrestrained suspect approach a visible ally and perform an interruptible rescue.
 - Verify that the freed suspect can reach a weapon, equip it and fire. Test the unarmed case with all evidence secured.
 - Check repeat arrests, scoring and mission completion before packaging a public build.

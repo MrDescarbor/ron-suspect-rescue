@@ -9,7 +9,7 @@ print=function() end
 local nav={IsValid=function()return true end,ForEachName=function()end,IsStandalone=function()return true end}
 function StaticFindObject() return nav end
 function RegisterHook()end
-Key={F4=4,F5=5,F6=6,F8=8,F7=7,F9=9,F10=10,F11=11}
+Key={F4=4,F5=5,F6=6,F8=8,F7=7,F9=9,F10=10,F11=11,F12=12}
 ModifierKey={SHIFT=1}
 keys={}
 function RegisterKeyBind(k,m,f)keys[k]=f end
@@ -55,7 +55,26 @@ keys[4]();drain();assert(attempts==4)
 keys[4]();drain();assert(attempts==8)
 assert(keys[6],"Shift+F6 native free bound")
 assert(keys[9],"Shift+F9 dump bound")
-assert(keys[10] and keys[11],"Shift+F10 and Shift+F11 bound")
+assert(not keys[10] and keys[11] and not keys[12],"F10/F12 disabled")
+-- givePickup targets the nearest unowned weapon only and hands it to the native activity.
+local function weapon(name,x,owner)
+ return {IsValid=function()return true end,IsActorBeingDestroyed=function()return false end,
+  GetOwner=function()return owner end,K2_GetActorLocation=function()return {X=x,Y=0,Z=0} end,
+  GetFName=function()return {ToString=function()return name end} end}
+end
+local given
+local act={IsValid=function()return true end,GetFName=function()return {ToString=function()return "act" end} end,
+ SetLocation=function()end,SearchRadius=500}
+local mgr={IsValid=function()return true end,CreateActivity=function()return act end,
+ GiveActivityTo=function(_,x,who) given=x return true end}
+FindFirstOf=function()return mgr end
+FText=function(s)return s end
+FindAllOf=function(c) if c=="BaseWeapon" then return {weapon("held",10,p),weapon("far",900,nil),weapon("near",300,nil)} end return {} end
+a.GetController=function()return {} end
+local gun=givePickup(a,1200,"test")
+assert(gun and gun:GetFName():ToString()=="near" and given==act and act.PickupItem==gun and act.SearchRadius>=500)
+FindAllOf=function() return {weapon("held",10,p)} end
+assert(givePickup(a,1200,"test")==nil)
 -- Pickup watcher logs one START and one END per pickup and keeps polling.
 logs={}
 print=function(s) table.insert(logs,s) end
@@ -73,5 +92,52 @@ assert(count("PICKUP START")==1 and #queue==1)
 s.bPickingUpWeapon=false
 table.remove(queue,1)()
 assert(count("PICKUP END")==1 and #queue==1)
+local controller=obj(0)
+s.GetController=function()return controller end
+s.IsSurrenderComplete=function()return false end
+controller.CombatActivity=weapon("Combat_1",0,nil)
+phase(s,"before:Arrest")
+controller.CombatActivity=nil
+phase(s,"after:Arrest")
+assert(combatState.target.has==false and count("COMBAT LOST")==1)
+controller.CombatActivity=weapon("None",0,nil)
+phase(s,"poll")
+assert(not namedObject(controller.CombatActivity) and count("COMBAT GAINED")==0)
+controller.CombatActivity=weapon("Combat_2",0,nil)
+phase(s,"poll")
+assert(count("COMBAT GAINED")==1 and keys[12]==nil)
+local function no() return false end
+local function yes() return true end
+local selected=weapon("real",0,nil)
+selected.GetAddress=function() return 5 end
+s.GetEquippedWeapon=function()return selected end
+s.IsActorBeingDestroyed=no
+s.IsActiveForMovement=yes
+controller.IsActorBeingDestroyed=no
+controller.GetCombatActivity=function(self)return self.CombatActivity end
+controller.GetActivityQueueCount=function()return 0 end
+local owner=controller
+s.GetController=function()return owner end
+local binds=0
+controller.UnPossess=function() owner=nil end
+controller.Possess=function(self,target)
+ assert(target==s);owner=self;binds=binds+1;self.CombatActivity=weapon("fresh",0,nil)
+end
+local t={actor="target",controllerName="target",gunName="real",pawn=p,gun=selected,engaged=true}
+current=t
+assert(restoreCombat(s,t)=="already active")
+controller.CombatActivity=nil
+t.gunName="different"
+assert(restoreCombat(s,t)=="weapon mismatch")
+t.gunName="real"
+s.bPickingUpWeapon=true
+assert(restoreCombat(s,t)=="busy")
+s.bPickingUpWeapon=false
+s.IsSurrendered=yes
+assert(restoreCombat(s,t)=="inactive")
+s.IsSurrendered=no
+assert(binds==0 and restoreCombat(s,t)=="restored")
+assert(restoreCombat(s,t)=="stale" and binds==1)
+
 """)
-print("PASS: projected path endpoints, off-navmesh refusal, bounded vector reads, zero and excessive lengths, limited retries, repeat F4, pickup watcher")
+print("PASS: projected path endpoints, off-navmesh refusal, bounded vector reads, zero and excessive lengths, limited retries, repeat F4, nearest unowned weapon targeting, pickup watcher, combat lifecycle and one-shot rebind")
