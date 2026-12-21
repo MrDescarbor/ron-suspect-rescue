@@ -472,6 +472,25 @@ local function restoreCombat(a,t)
     return namedObject(a:GetController().CombatActivity) and "restored" or "no combat"
 end
 
+-- Cuffing destroys the controller's SuspectCombatActivity, armed or not. Re-possessing with the same
+-- controller lets the game build a fresh one natively (verified after pickup). Do it right after the
+-- surrender exit too, so an unarmed freed suspect can still flee, comply or fight natively.
+local function releaseRebind(a,t)
+    local c=a:GetController()
+    if not valid(c) or c:IsActorBeingDestroyed() then return "no controller" end
+    if namedObject(c.CombatActivity) then return "already active" end
+    if a:IsArrested() or a:IsBeingArrested() or a:IsSurrendered() or a:IsExitingSurrender()
+        or a.bPickingUpWeapon or a.bIsFakeSurrender or not a:IsActiveForMovement() then return "busy" end
+    phase(a,"before:releaseRebind")
+    c:UnPossess()
+    if valid(a) and not valid(a:GetController()) and valid(c) and not c:IsActorBeingDestroyed() then
+        c:Possess(a)
+    end
+    if not valid(a) or not valid(a:GetController()) then return "controller missing" end
+    phase(a,"after:releaseRebind")
+    return namedObject(a:GetController().CombatActivity) and "restored" or "no combat"
+end
+
 local function engage(a,t)
     senses(a,"pickup")
     phase(a,"pickupComplete")
@@ -497,11 +516,13 @@ local function engage(a,t)
 end
 
 local function retreat(a,trial,n,d)
-    if n~=20 and n~=50 and n~=80 and n~=110 and n~=140 then return end
+    if n%30~=20 or n>200 then return end
     log(("route gate tick=%d armed=%s fired=%s validPlayer=%s distance=%.0f busy=%s exiting=%s drawing=%s lock=%s"):format(
         n,tostring(trial.armed),tostring(trial.fired),tostring(valid(trial.pawn)),d,
         tostring(a:IsBeingArrested()),tostring(a:IsExitingSurrender()),tostring(a.bDrawingWeapon),tostring(a.bMovementLocked)))
-    if trial.armed or trial.fired or d>100 or not valid(trial.pawn) then return end
+    -- Native AI may walk a freed suspect a few metres on its own (MoveToActivity). That used to block
+    -- the pickup decision forever (d>100), leaving him unarmed, without combat and unable to react.
+    if trial.armed or trial.fired or not valid(trial.pawn) then return end
     if a:IsArrested() or a:IsBeingArrested() or a:IsSurrendered() or (n==20 and a:IsExitingSurrender())
         or a.bIsFakeSurrender or a.bPickingUpWeapon or a.bDrawingWeapon or valid(a:GetEquippedItem()) then return end
     local ai=a:GetController()
@@ -531,8 +552,16 @@ local function retreat(a,trial,n,d)
         log("pickup stalled; falling back to flee")
         trial.pickup=false
     end
-    if status~=0 or trial.steering then return end
-    -- Decide once: go for a real dropped weapon nearby, otherwise flee from the player.
+    if trial.steering then return end
+    -- First give him back a native combat activity (no weapon needed), then decide on the next check.
+    if not trial.rebound then
+        local result=releaseRebind(a,trial)
+        brain(a,"release rebind "..result)
+        if result=="busy" then return end
+        trial.rebound=true
+        if result=="restored" then return end
+    end
+    -- Decide once: go for a real dropped weapon nearby (overrides native moves), otherwise flee.
     if not trial.decided then
         trial.decided=true
         senses(a,"release")
@@ -544,6 +573,8 @@ local function retreat(a,trial,n,d)
             return
         end
     end
+    -- Flee only from a standstill near the release point; native movement already counts as leaving.
+    if status~=0 or d>100 then return end
     local away=trial.pawn
     if valid(trial.helper) and not away:IsA("/Script/ReadyOrNot.PlayerCharacter") then away=trial.helper end
     local pts=plan(a,away)
@@ -889,6 +920,21 @@ local function available(a)
     local c=a:GetController()
     return valid(c) and not id(c.CurrentActivity):find("CombatActivity",1,true)
 end
+-- IsSameFaction is false between a free suspect and a cuffed one, so it blocked every rescue.
+-- Both sides are already SuspectCharacter; log the faction and team values once per pair and allow.
+local factionSeen={}
+local function ally(h,t)
+    local key=id(h).." -> "..id(t)
+    if not factionSeen[key] then
+        factionSeen[key]=true
+        local function q(fn) local ok,v=pcall(fn) return ok and tostring(v) or "?" end
+        log(("ALLY faction %s same=%s teamH=%s teamT=%s (ignored)"):format(key,
+            q(function() return h:IsSameFaction(t) end),
+            q(function() return h:GetController():GetTeam() end),
+            q(function() return t:GetController():GetTeam() end)))
+    end
+    return true
+end
 local function guarded(h,t,guards)
     for _,g in ipairs(guards) do
         if valid(g) and (distance(h,g)<=rescue.guard or distance(t,g)<=rescue.guard)
@@ -896,12 +942,33 @@ local function guarded(h,t,guards)
     end
     return false
 end
-local function rescueMove(h,t)
+-- A helper on another floor got a "successful" move that stopped 3.5 m short and 85 cm below the
+-- prisoner. Check the real path first: it must be complete and end within reach on the same level.
+local function rescuePath(h,t)
     local nav=StaticFindObject("/Script/NavigationSystem.Default__NavigationSystemV1")
-    local dest={}
-    if not valid(nav) or not nav:K2_ProjectPointToNavigation(h,point(t:K2_GetActorLocation()),dest,nil,nil,{X=75,Y=75,Z=250})
-        or not dest.X then return false end
-    local result=h:GetController():MoveToLocation(point(dest),65,true,true,false,false,nil,false)
+    if not valid(nav) then return nil,"no nav" end
+    local ext={X=75,Y=75,Z=250}
+    local from,to={}, {}
+    if not nav:K2_ProjectPointToNavigation(h,point(h:K2_GetActorLocation()),from,nil,nil,ext) or not from.X then return nil,"helper off navmesh" end
+    if not nav:K2_ProjectPointToNavigation(h,point(t:K2_GetActorLocation()),to,nil,nil,ext) or not to.X then return nil,"prisoner off navmesh" end
+    from,to=point(from),point(to)
+    local path=nav:FindPathToLocationSynchronously(h,from,to,h,nil)
+    if not valid(path) then return nil,"no path object" end
+    local count=#path.PathPoints
+    if count<2 or count>64 then return nil,"path points="..count end
+    local okP,partial=pcall(function() return path:IsPartial() end)
+    if okP and partial==true then return nil,"partial path" end
+    local tail=point(path.PathPoints[count])
+    local gap=math.sqrt((tail.X-to.X)^2+(tail.Y-to.Y)^2)
+    if gap>rescue.reach-30 or math.abs(tail.Z-to.Z)>60 then
+        return nil,("path ends %.0fcm away dz=%.0fcm"):format(gap,tail.Z-to.Z)
+    end
+    return tail
+end
+local function rescueMove(h,t)
+    local dest,why=rescuePath(h,t)
+    if not dest then log("ALLY unreachable: "..why) return false end
+    local result=h:GetController():MoveToLocation(dest,65,true,true,false,false,nil,false)
     log("ALLY route="..tostring(result))
     return result==2 or result==1
 end
@@ -910,6 +977,7 @@ local function cancelRescue(reason)
     rescue.job=nil
     if not j then return end
     rescue.cool[j.key]=rescue.tick+24
+    if j.frozen and valid(j.frozen) then j.frozen.bStopDecisionMaking=false end
     log("ALLY end "..j.key.." "..reason)
 end
 local function startRescue(suspects,guards)
@@ -924,9 +992,12 @@ local function startRescue(suspects,guards)
                     if d<best and d<=rescue.radius and available(h) then
                         local key=id(h).." -> "..id(t)
                         if (rescue.cool[key] or 0)>rescue.tick then why="cooldown"
-                        elseif not h:IsSameFaction(t) then why="different faction"
+                        elseif not ally(h,t) then why="different faction"
                         elseif not h:HasLineOfSightToCharacter(t) then why="no sight"
                         elseif guarded(h,t,guards) then why="visible police"
+                        elseif d>rescue.reach and not rescuePath(h,t) then
+                            why="no path"
+                            rescue.cool[key]=rescue.tick+24
                         else
                             best=d
                             chosen={key=key,h=id(h),t=id(t),start=rescue.tick,held=0,origin=point(t:K2_GetActorLocation())}
@@ -978,7 +1049,7 @@ local function rescueTick()
     for _,a in ipairs(suspects) do
         if id(a)==j.h then h=a elseif id(a)==j.t then t=a end
     end
-    if not h or not t or not captured(t) or not available(h) or not h:IsSameFaction(t) then
+    if not h or not t or not captured(t) or not available(h) or not ally(h,t) then
         return cancelRescue("ineligible")
     end
     if guarded(h,t,guards) then return cancelRescue("police") end
@@ -986,14 +1057,15 @@ local function rescueTick()
     if (pos.X-j.origin.X)^2+(pos.Y-j.origin.Y)^2+(pos.Z-j.origin.Z)^2>90^2 then return cancelRescue("prisoner moved") end
     local d=distance(h,t)
     if d>rescue.radius or rescue.tick-j.start>40 then return cancelRescue("timeout or distance") end
-    if not h:HasLineOfSightToCharacter(t) then return cancelRescue("lost sight") end
+    -- Corners break sight while walking; only require it once the helper is next to the prisoner.
+    if j.held>0 and not h:HasLineOfSightToCharacter(t) then return cancelRescue("lost sight") end
     local hp=h:K2_GetActorLocation()
     local horizontal=math.sqrt((hp.X-pos.X)^2+(hp.Y-pos.Y)^2)
     local height=math.abs(hp.Z-pos.Z)
     if (rescue.tick-j.start)%4==0 then
         log(("ALLY approach %.0fcm dz=%.0fcm held=%d"):format(horizontal,height,j.held))
     end
-    if horizontal>rescue.reach or height>110 then
+    if horizontal>rescue.reach+(j.held>0 and 60 or 0) or height>110 then
         if j.held>0 then return cancelRescue("moved apart") end
         if not j.sent or (rescue.tick-j.sent>=6 and h:GetController():GetMoveStatus()==0) then
             if not rescueMove(h,t) then return cancelRescue("unreachable") end
@@ -1001,7 +1073,14 @@ local function rescueTick()
         end
         return
     end
-    if j.held==0 then log("ALLY assisting "..j.key) end
+    if j.held==0 then
+        -- Native wandering walked the helper away mid-assist; hold him in place until release.
+        local hc=h:GetController()
+        safe(function() hc:StopMovement() end)
+        hc.bStopDecisionMaking=true
+        j.frozen=hc
+        log("ALLY assisting "..j.key)
+    end
     j.held=j.held+1
     if j.held<=rescue.hold then return end
     cancelRescue("releasing")

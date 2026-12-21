@@ -157,7 +157,7 @@ local rescues=0
 run=function(release,preserve,target) assert(release and not preserve and target==captive);rescues=rescues+1 end
 FindAllOf=function(name) if name=="SuspectCharacter" then return {helper,captive} end return {} end
 helper.HasLineOfSightToCharacter=no;rescueTick();assert(not rescue.job)
-helper.HasLineOfSightToCharacter=yes;helper.IsSameFaction=no;rescueTick();assert(not rescue.job)
+helper.HasLineOfSightToCharacter=yes;helper.IsSameFaction=no;rescueTick();assert(rescue.job,"faction is logged, not enforced");rescue.job=nil;rescue.cool={}
 helper.IsSameFaction=yes
 rescueTick();assert(rescue.job and rescue.job.held==1)
 helper.IsSurrendered=yes;rescueTick();assert(not rescue.job and rescues==0)
@@ -178,7 +178,8 @@ controller.GetMoveStatus=function()return 3 end
 rescueTick();assert(moves==1 and rescue.job and rescue.job.held==0)
 rescueTick();assert(moves==1 and rescues==1)
 helper.HasLineOfSightToCharacter=no
-rescueTick();assert(not rescue.job)
+rescueTick();assert(rescue.job,"sight loss while walking is tolerated")
+helper.IsSurrendered=yes;rescueTick();assert(not rescue.job);helper.IsSurrendered=no
 keys[3]();assert(not rescue.on)
 player=actor("next map",2000)
 helper=actor("new helper",80)
