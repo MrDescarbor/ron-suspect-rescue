@@ -2,7 +2,7 @@
 
 An experimental UE4SS Lua mod for single-player missions. The goal is for suspects to free restrained allies, then have the freed suspect look for a dropped weapon.
 
-**Experimental branch.** Shift+F8 releases a surrendered, restrained suspect within three meters. The suspect tries to recover a real unowned weapon within 12 meters or flee if no weapon is available. After pickup the probe can restore native combat by re-binding the original controller. See the [combat activity investigation](docs/combat-lifecycle.md) and [escape tests](docs/unarmed.md). Ally rescues are still in development.
+**Experimental branch.** Shift+F8 releases a surrendered, restrained suspect within three meters. The suspect tries to recover a real unowned weapon within 12 meters or flee if no weapon is available. After pickup the probe can restore native combat by re-binding the original controller. See the [combat activity investigation](docs/combat-lifecycle.md) and [escape tests](docs/unarmed.md). For the experimental automatic mode, see the [ally rescue test](docs/ally-rescue.md).
 
 ## Try the probe
 
@@ -10,7 +10,7 @@ An experimental UE4SS Lua mod for single-player missions. The goal is for suspec
 2. Close the game. Copy the entire [RescueProbe](RescueProbe) folder into the game directory under `ReadyOrNot/Binaries/Win64/ue4ss/Mods/`.
 3. Start a single-player Quick Play mission. Avoid Commander saves while scoring and arrest bookkeeping remain untested.
 4. Restrain a conscious suspect who has surrendered. Leave their dropped weapon on the ground and order teammates to hold out of sight.
-5. Stand within three meters, press **Shift+F8** once, then back away. Watch for about 30 seconds. The suspect may become hostile immediately.
+5. Automatic rescues start enabled. Withdraw from view and leave a free ally nearby. **Shift+F3** toggles scanning for this mission. For a separate manual test, stand within three meters, press **Shift+F8** once, then back away. Watch for about 30 seconds. The suspect may become hostile immediately.
 6. Check `UE4SS.log` for lines tagged `[RescueProbe]`. To uninstall, close the game and remove only the RescueProbe folder.
 
 ## What happened in the first test?

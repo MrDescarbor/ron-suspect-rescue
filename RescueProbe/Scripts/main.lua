@@ -544,7 +544,9 @@ local function retreat(a,trial,n,d)
             return
         end
     end
-    local pts=plan(a,trial.pawn)
+    local away=trial.pawn
+    if valid(trial.helper) and not away:IsA("/Script/ReadyOrNot.PlayerCharacter") then away=trial.helper end
+    local pts=plan(a,away)
     if not pts then return log("no reachable destination") end
     local dest=pts[#pts]
     local result=ai:MoveToLocation(dest,50,true,true,false,false,nil,true)
@@ -620,7 +622,7 @@ local function watchMovement(a,trial)
     sample(0)
 end
 
-local function run(release,preserve)
+local function run(release,preserve,allyTarget,helper)
     local pc
     for _,p in ipairs(FindAllOf("PlayerController") or {}) do
         if p:IsLocalPlayerController() then pc=p end
@@ -630,11 +632,13 @@ local function run(release,preserve)
     if not valid(pawn) or not pawn:HasAuthority() then return log("no authority") end
     local gs=StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
     if not gs:IsStandalone(pawn) then return log("offline only") end
-    local target,d=nil,300
-    for _,a in ipairs(FindAllOf("SuspectCharacter") or {}) do
-        if valid(a) and a:IsArrested() and not a:IsArrestedAndDead() and not a:IsArrestedAndIncapacitated() then
-            local r=distance(a,pawn)
-            if r<d then target,d=a,r end
+    local target,d=allyTarget,300
+    if not target then
+        for _,a in ipairs(FindAllOf("SuspectCharacter") or {}) do
+            if valid(a) and a:IsArrested() and not a:IsArrestedAndDead() and not a:IsArrestedAndIncapacitated() then
+                local r=distance(a,pawn)
+                if r<d then target,d=a,r end
+            end
         end
     end
     if not target then return log("no conscious arrested suspect within 3m") end
@@ -652,7 +656,7 @@ local function run(release,preserve)
             or target.bIsFakeSurrender then return log("requires an empty-handed surrendered suspect") end
         if not valid(target:GetController()) then return log("no AI controller") end
     end
-    local trial={actor=id(target),number=sequence,weapons=indexWeapons(),pawn=pawn,armed=false,fired=false}
+    local trial={actor=id(target),number=sequence,weapons=indexWeapons(),pawn=pawn,helper=helper,armed=false,fired=false}
     released=nil
     current=trial
     safe(function() phase(target,"before:release") end)
@@ -676,7 +680,7 @@ local function run(release,preserve)
             .." anim="..tostring(target.bHasPlayedSurrenderAnim).." playing="..tostring(target.bIsPlayingSurrenderAnim)
             .." since="..tostring(target.TimeSurrendered))
         -- Probe: try the Default exit even when the gate says no, to learn whether the gate is the only blocker.
-        return target:SurrenderExit(1,pawn:K2_GetActorLocation())
+        return target:SurrenderExit(1,(helper or pawn):K2_GetActorLocation())
     end)
     if not ok or not accepted then
         if target:IsSurrendered() then target.bArrestComplete=true end
@@ -754,7 +758,7 @@ RegisterKeyBind(Key.F4,{ModifierKey.SHIFT},function()
     ExecuteInGameThread(function()
         safe(function()
             local t=released
-            if not t or not valid(t.pawn) or not valid(t.target) then return log("no released suspect") end
+            if not t or not valid(t.pawn) or not valid(t.target) or not t.pawn:IsA("/Script/ReadyOrNot.PlayerCharacter") then return log("no released suspect") end
             local a=t.target
             if current and current~=t and current.source~=t then return log("another trial in progress") end
             if not t.pawn:HasAuthority() or not StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):IsStandalone(t.pawn) then return end
@@ -858,6 +862,171 @@ RegisterKeyBind(Key.F9,{ModifierKey.SHIFT},function()
 end)
 
 -- Watch every suspect for the native weapon pickup flag and log the moment it rises.
+-- One rescue at a time. Tick every 500 ms in the existing game-thread watcher.
+local rescue={on=true,tick=0,cool={},radius=1500,reach=150,guard=1000,hold=8}
+local function offlinePawn()
+    for _,pc in ipairs(FindAllOf("PlayerController") or {}) do
+        if valid(pc) and pc:IsLocalPlayerController() then
+            local p=pc:K2_GetPawn()
+            if valid(p) and p:HasAuthority() and StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):IsStandalone(p) then
+                return p
+            end
+        end
+    end
+end
+local function captured(a)
+    if not valid(a) or a:IsActorBeingDestroyed() or not a:IsArrested() or not a.bArrestComplete
+        or a:IsBeingArrested() or a:IsArrestedAndDead() or a:IsArrestedAndIncapacitated()
+        or a.bArrestedAsRagdoll or not a:IsSurrendered() or a.bIsFakeSurrender
+        or valid(a:GetEquippedItem()) or not valid(a:GetController()) then return false end
+    return not valid(a:GetAttachParentActor())
+end
+local function available(a)
+    if not valid(a) or a:IsActorBeingDestroyed() or a:IsArrested() or a:IsBeingArrested()
+        or a:IsSurrendered() or a:IsExitingSurrender() or a.bPickingUpWeapon or a.bIsFleeing
+        or a:IsPlayingDead() or a:IsTakingHostage() or a:IsPlayingStunAnimation()
+        or not a:IsActiveForMovement() or a.bMovementLocked then return false end
+    local c=a:GetController()
+    return valid(c) and not id(c.CurrentActivity):find("CombatActivity",1,true)
+end
+local function guarded(h,t,guards)
+    for _,g in ipairs(guards) do
+        if valid(g) and (distance(h,g)<=rescue.guard or distance(t,g)<=rescue.guard)
+            and h:HasLineOfSightToCharacter(g) then return true end
+    end
+    return false
+end
+local function rescueMove(h,t)
+    local nav=StaticFindObject("/Script/NavigationSystem.Default__NavigationSystemV1")
+    local dest={}
+    if not valid(nav) or not nav:K2_ProjectPointToNavigation(h,point(t:K2_GetActorLocation()),dest,nil,nil,{X=75,Y=75,Z=250})
+        or not dest.X then return false end
+    local result=h:GetController():MoveToLocation(point(dest),65,true,true,false,false,nil,false)
+    log("ALLY route="..tostring(result))
+    return result==2 or result==1
+end
+local function cancelRescue(reason)
+    local j=rescue.job
+    rescue.job=nil
+    if not j then return end
+    rescue.cool[j.key]=rescue.tick+24
+    log("ALLY end "..j.key.." "..reason)
+end
+local function startRescue(suspects,guards)
+    local best,why=rescue.radius+1,"no eligible prisoner"
+    local chosen
+    for _,t in ipairs(suspects) do
+        if captured(t) then
+            why="no available ally within 15m"
+            for _,h in ipairs(suspects) do
+                if h~=t and valid(h) then
+                    local d=distance(h,t)
+                    if d<best and d<=rescue.radius and available(h) then
+                        local key=id(h).." -> "..id(t)
+                        if (rescue.cool[key] or 0)>rescue.tick then why="cooldown"
+                        elseif not h:IsSameFaction(t) then why="different faction"
+                        elseif not h:HasLineOfSightToCharacter(t) then why="no sight"
+                        elseif guarded(h,t,guards) then why="visible police"
+                        else
+                            best=d
+                            chosen={key=key,h=id(h),t=id(t),start=rescue.tick,held=0,origin=point(t:K2_GetActorLocation())}
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if chosen then
+        rescue.job=chosen
+        log(("ALLY selected %s range=%.0fcm"):format(chosen.key,best))
+    elseif why~=rescue.why or rescue.tick%20==0 then
+        rescue.why=why
+        log("ALLY idle "..why)
+    end
+end
+local function rescueTick()
+    rescue.tick=rescue.tick+1
+    local p=offlinePawn()
+    if not p then
+        rescue.gap=(rescue.gap or 0)+1
+        if rescue.gap>6 then cancelRescue("no offline pawn") end
+        return
+    end
+    rescue.gap=0
+    local playing=p:IsA("/Script/ReadyOrNot.PlayerCharacter")
+    if id(p)~=rescue.pawn then
+        if playing then
+            cancelRescue("new player")
+            rescue.on=true
+            rescue.cool={}
+            rescue.why=nil
+        end
+        rescue.pawn=id(p)
+        log("ALLY session "..rescue.pawn.." enabled="..tostring(rescue.on).." playing="..tostring(playing))
+    end
+    if not rescue.on then return end
+    if current and current.helper and valid(current.target) and current.target:HasAuthority() then current.pawn=p end
+    if current then return cancelRescue("release watcher active") end
+    local suspects=FindAllOf("SuspectCharacter") or {}
+    local guards={}
+    if playing then guards[1]=p end
+    for _,g in ipairs(FindAllOf("SWATCharacter") or {}) do guards[#guards+1]=g end
+    if not rescue.job then startRescue(suspects,guards) end
+    local j=rescue.job
+    if not j then return end
+    local h,t
+    for _,a in ipairs(suspects) do
+        if id(a)==j.h then h=a elseif id(a)==j.t then t=a end
+    end
+    if not h or not t or not captured(t) or not available(h) or not h:IsSameFaction(t) then
+        return cancelRescue("ineligible")
+    end
+    if guarded(h,t,guards) then return cancelRescue("police") end
+    local pos=t:K2_GetActorLocation()
+    if (pos.X-j.origin.X)^2+(pos.Y-j.origin.Y)^2+(pos.Z-j.origin.Z)^2>90^2 then return cancelRescue("prisoner moved") end
+    local d=distance(h,t)
+    if d>rescue.radius or rescue.tick-j.start>40 then return cancelRescue("timeout or distance") end
+    if not h:HasLineOfSightToCharacter(t) then return cancelRescue("lost sight") end
+    local hp=h:K2_GetActorLocation()
+    local horizontal=math.sqrt((hp.X-pos.X)^2+(hp.Y-pos.Y)^2)
+    local height=math.abs(hp.Z-pos.Z)
+    if (rescue.tick-j.start)%4==0 then
+        log(("ALLY approach %.0fcm dz=%.0fcm held=%d"):format(horizontal,height,j.held))
+    end
+    if horizontal>rescue.reach or height>110 then
+        if j.held>0 then return cancelRescue("moved apart") end
+        if not j.sent or (rescue.tick-j.sent>=6 and h:GetController():GetMoveStatus()==0) then
+            if not rescueMove(h,t) then return cancelRescue("unreachable") end
+            j.sent=rescue.tick
+        end
+        return
+    end
+    if j.held==0 then log("ALLY assisting "..j.key) end
+    j.held=j.held+1
+    if j.held<=rescue.hold then return end
+    cancelRescue("releasing")
+    run(true,false,t,h)
+end
+RegisterKeyBind(Key.F3,{ModifierKey.SHIFT},function()
+    ExecuteInGameThread(function()
+        safe(function()
+            local p=offlinePawn()
+            if not p then return log("ALLY requires offline mission") end
+            rescue.pawn=id(p)
+            if rescue.on then
+                rescue.on=false
+                cancelRescue("toggled off")
+                return log("ALLY OFF")
+            end
+            rescue.on=true
+            rescue.pawn=id(p)
+            rescue.why=nil
+            log("ALLY ON "..rescue.pawn)
+        end)
+    end)
+end)
+local halfTick=false
+
 local picking={}
 local function watchPickups()
     safe(function()
@@ -883,6 +1052,15 @@ local function watchPickups()
         for key in pairs(combatState) do if not seen[key] then combatState[key]=nil end end
         for key in pairs(picking) do if not seen[key] then picking[key]=nil end end
     end)
+    halfTick=not halfTick
+    if halfTick then
+        local ok,err=pcall(rescueTick)
+        if not ok then
+            rescue.on=false
+            cancelRescue("error")
+            log("ALLY disabled: "..tostring(err))
+        end
+    end
     later(250,watchPickups)
 end
 later(5000,watchPickups)
@@ -926,4 +1104,4 @@ RegisterKeyBind(Key.F11,{ModifierKey.SHIFT},function()
     end)
 end)
 
-log("auto combat ready: Shift+F8 release, pickup and restore; F10/F12 experiments disabled")
+log("ally default ON, spectator enabled: Shift+F3 toggle, Shift+F8 release, pickup and restore; F10/F12 experiments disabled")

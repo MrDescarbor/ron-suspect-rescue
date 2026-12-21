@@ -9,7 +9,7 @@ print=function() end
 local nav={IsValid=function()return true end,ForEachName=function()end,IsStandalone=function()return true end}
 function StaticFindObject() return nav end
 function RegisterHook()end
-Key={F4=4,F5=5,F6=6,F8=8,F7=7,F9=9,F10=10,F11=11,F12=12}
+Key={F3=3,F4=4,F5=5,F6=6,F8=8,F7=7,F9=9,F10=10,F11=11,F12=12}
 ModifierKey={SHIFT=1}
 keys={}
 function RegisterKeyBind(k,m,f)keys[k]=f end
@@ -46,6 +46,7 @@ end
 assert(#queue==1,"pickup watcher scheduled at load")
 local watcher=table.remove(queue,1)
 local a,p=obj(0),obj(-100)
+p.IsA=function()return true end
 assert(#plan(a,p)==2 and reads==2)
 count=1000000;assert(plan(a,p)==nil and reads==2)
 count=0;assert(plan(a,p)==nil and reads==2)
@@ -138,6 +139,52 @@ assert(restoreCombat(s,t)=="inactive")
 s.IsSurrendered=no
 assert(binds==0 and restoreCombat(s,t)=="restored")
 assert(restoreCombat(s,t)=="stale" and binds==1)
-
+assert(keys[3] and rescue.on)
+local function actor(name,x)
+ local a=weapon(name,x,nil)
+ a.GetController=function()return controller end
+ for _,method in ipairs({"IsBeingArrested","IsArrestedAndDead","IsArrestedAndIncapacitated","IsExitingSurrender","IsPlayingDead","IsTakingHostage","IsPlayingStunAnimation","IsArrested","IsSurrendered","GetEquippedItem","GetAttachParentActor"}) do a[method]=no end
+ a.IsA=yes;a.IsSameFaction=yes;a.HasLineOfSightToCharacter=yes;a.IsActiveForMovement=yes
+ return a
+end
+local helper,captive,player=actor("helper",100),actor("prisoner",0),actor("player",2500)
+controller.CurrentActivity=nil
+captive.IsArrested=yes;captive.IsSurrendered=yes;captive.bArrestComplete=true
+offlinePawn=function()return player end
+rescue.pawn="player"
+current=nil
+local rescues=0
+run=function(release,preserve,target) assert(release and not preserve and target==captive);rescues=rescues+1 end
+FindAllOf=function(name) if name=="SuspectCharacter" then return {helper,captive} end return {} end
+helper.HasLineOfSightToCharacter=no;rescueTick();assert(not rescue.job)
+helper.HasLineOfSightToCharacter=yes;helper.IsSameFaction=no;rescueTick();assert(not rescue.job)
+helper.IsSameFaction=yes
+rescueTick();assert(rescue.job and rescue.job.held==1)
+helper.IsSurrendered=yes;rescueTick();assert(not rescue.job and rescues==0)
+helper.IsSurrendered=no;rescue.cool={}
+player=actor("player",50);rescueTick();assert(not rescue.job)
+player=actor("player",2500)
+for i=1,8 do rescueTick() end
+assert(rescues==0)
+rescueTick();assert(rescues==1 and not rescue.job)
+rescueTick();assert(rescues==1)
+keys[3]();assert(not rescue.on)
+keys[3]();assert(rescue.on)
+rescue.cool={}
+helper=actor("far helper",650)
+local moves=0
+controller.MoveToLocation=function(_,dest) assert(dest.X==0);moves=moves+1;return 2 end
+controller.GetMoveStatus=function()return 3 end
+rescueTick();assert(moves==1 and rescue.job and rescue.job.held==0)
+rescueTick();assert(moves==1 and rescues==1)
+helper.HasLineOfSightToCharacter=no
+rescueTick();assert(not rescue.job)
+keys[3]();assert(not rescue.on)
+player=actor("next map",2000)
+helper=actor("new helper",80)
+rescueTick();assert(rescue.on and rescue.job and rescue.job.held==1)
+player=actor("spectator",15);player.IsA=no
+for i=1,8 do rescueTick() end
+assert(rescues==2 and rescue.on and not rescue.job)
 """)
-print("PASS: projected path endpoints, off-navmesh refusal, bounded vector reads, zero and excessive lengths, limited retries, repeat F4, nearest unowned weapon targeting, pickup watcher, combat lifecycle and one-shot rebind")
+print("PASS: projected path endpoints, off-navmesh refusal, bounded vector reads, zero and excessive lengths, limited retries, repeat F4, nearest unowned weapon targeting, pickup watcher, combat lifecycle and one-shot rebind, ally selection, interruption and delay")
