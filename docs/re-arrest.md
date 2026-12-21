@@ -1,5 +1,7 @@
 # Re-arrest experiment
 
+> Historical record. The hotkeys and log lines below belonged to diagnostic builds and were removed from the script in the cleanup before merge.
+
 Use single-player Quick Play with teammates holding out of sight. This diagnostic isolates the arrest flag from the surrender exit. It does not test automatic rescues or mission scoring.
 
 1. Restrain a conscious, surrendered suspect. Wait until the arrest animation finishes.

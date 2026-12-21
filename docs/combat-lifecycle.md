@@ -1,5 +1,8 @@
 # Combat activity lifecycle
 
+> Historical record. The hotkeys and log lines below belonged to diagnostic builds and were removed from the script in the cleanup before merge.
+
+
 Single-player investigation on Steam build 27084019, UE4SS 4.0.0. These observations describe the controller field. A missing reference does not establish when the engine destroyed the underlying object.
 
 | Trial | Surrender complete to first missing activity | At first loss | Later observation |

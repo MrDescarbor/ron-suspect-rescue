@@ -1,5 +1,7 @@
 # Weapon source investigation
 
+> Historical record. The hotkeys and log lines below belonged to diagnostic builds and were removed from the script in the cleanup before merge.
+
 ## What the first run established
 
 Steam build 27084019 exposes the following values through the runtime ESurrenderExitType enum.

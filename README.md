@@ -1,16 +1,16 @@
 # Suspect Rescue for Ready or Not
 
-> How could an MLO veteran with eight hundred schemes up his sleeve be stopped by a flimsy plastic zip tie?
+> How could a wily MLO veteran with more tricks up his sleeve than a street magician be stopped by a flimsy plastic zip tie?
 
-He can't, as it turns out. This experimental UE4SS Lua mod for single-player missions lets suspects cut their restrained friends loose. The freed suspect then grabs the nearest gun lying around and goes back to being a problem.
+He can't, as it turns out. This experimental UE4SS Lua mod lets suspects cut their restrained friends loose. The freed suspect then grabs the nearest gun lying around and goes back to being a problem.
 
-**Experimental branch.** Expect rough edges. Use offline Quick Play only, and avoid Commander saves until scoring and arrest bookkeeping have been tested.
+**Experimental branch.** Expect rough edges. Back up your Commander saves before trying it there. In multiplayer, only the host needs the mod: suspects are simulated on the host, and joining players stay idle. Multiplayer and Commander mode are still being tested.
 
 ## What the suspects do now
 
-1. **Spot a prisoner.** About twice a second, the mod looks for a cuffed suspect and a free one within 15 m who can see him. If an officer within 10 m of either of them is visible to the helper, nobody tries anything.
-2. **Walk over.** The helper only commits if the navmesh path really ends next to the prisoner on the same floor. Nobody gets stuck pacing under a balcony anymore.
-3. **Cut him loose.** The helper stands still next to the prisoner for about four seconds. If he is interrupted, moved, or spotted by police, the attempt is called off.
+1. **Spot a prisoner.** About twice a second, the mod looks for a cuffed suspect and a free one within 25 m who can see him, or within 15 m who can reach him unseen. If an officer within 10 m of either of them is visible to the helper, nobody tries anything.
+2. **Walk over.** The helper only commits if the navmesh path really ends next to the prisoner on the same floor. Nobody gets stuck pacing under a balcony anymore. His own AI is paused on the way so he does not wander off to regroup, but he still gives up if he spots police or gets flashed.
+3. **Cut him loose.** The helper stands still next to the prisoner for about two seconds, with his own AI paused. If he is interrupted, moved, or spotted by police, the attempt is called off.
 4. **Get his head back in the game.** The freed suspect stands up, and the game rebuilds his combat brain.
 5. **Grab a gun.** If a real, unowned weapon lies within 12 m, he walks over and picks it up. Otherwise he runs. From then on, the game's own AI decides whether he fights, hides or gives up again.
 
@@ -20,18 +20,16 @@ No guns are spawned or handed out, and nobody is teleported. The suspect only ge
 
 1. Start with a working UE4SS installation. Testing used UE4SS 4.0.0 on Steam build 27084019.
 2. Close the game. Copy the whole [RescueProbe](RescueProbe) folder to `ReadyOrNot/Binaries/Win64/ue4ss/Mods/`.
-3. Start a single-player Quick Play mission. Hot reload is off, so restart the game fully after updating the script.
+3. Start a Quick Play mission, solo or as the lobby host. Hot reload is off, so restart the game fully after updating the script.
 4. Get a suspect to surrender and cuff him. Leave his weapon on the floor (do not collect it as evidence). Then pull back out of sight with a free suspect nearby.
 5. Watch for the rescue, or check `UE4SS.log` for lines tagged `[RescueProbe]`.
 
 | Key | Effect |
 | --- | --- |
 | Shift+F3 | Toggle automatic ally rescue for this mission (on by default). |
-| Shift+F8 | Debug: release the surrendered, cuffed suspect within 3 m yourself, skipping the ally step. |
-| Shift+F4 | Debug: ask the last released suspect to surrender again. |
-| Shift+F9 | Debug: dump reflected classes to `class-dump.txt` next to the script. |
-| Shift+F11 | Debug: send the last released suspect to the nearest loose weapon. |
-| Shift+F5 / F6 / F7 | Older diagnostics: preserve surrender, native free routine, inspect cuffs. |
+| Shift+F8 | Testing: release the surrendered, cuffed suspect within 3 m yourself, skipping the ally step. |
+
+The script logs verbosely while `DEBUG` is `true` at the top of `main.lua` (the default during testing). Set it to `false` to keep only key events: selections, releases, pickups, combat restores, flight and a summary per release.
 
 To uninstall, close the game and delete the RescueProbe folder.
 
@@ -49,7 +47,7 @@ The release clears `bArrestComplete` and calls `SurrenderExit` with the **Defaul
 
 ### Picking up a weapon
 
-The game's own `PickupItemActivity` does the job. The mod creates it through `ActivityManager:CreateActivity`, points `PickupItem` at the nearest weapon on the floor with no owner, and hands it over with `GiveActivityTo`. The suspect walks over and equips that same object. `GiveActivityTo` can return true without the activity ever running, so the mod checks whether the suspect is getting closer, retries up to three times, and falls back to fleeing.
+The game's own `PickupItemActivity` does the job. The mod creates it through `ActivityManager:CreateActivity`, points `PickupItem` at the nearest weapon on the floor with no owner, and hands it over with `GiveActivityTo`. The suspect walks over and equips that same object. `GiveActivityTo` can return true without the activity ever running, so the mod checks whether the suspect is getting closer, lets a running pickup finish, retries up to three times, and falls back to fleeing.
 
 ### Why freed suspects used to stand there like statues
 
@@ -82,6 +80,7 @@ Combat lifecycle measurements are in [docs/combat-lifecycle.md](docs/combat-life
 - Suspects cuffed without surrendering first cannot be released yet.
 - There is no cutting animation. The cuffs simply vanish.
 - The mod follows one release at a time.
+- In multiplayer, what joining players see (for example the hidden cuffs) has not been checked yet.
 - Repeat arrests, scoring and mission completion are untested.
 
 More notes: [ally rescue](docs/ally-rescue.md), [escape tests](docs/unarmed.md), [weapon source](docs/weapon-source.md), [re-arrest](docs/re-arrest.md).

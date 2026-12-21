@@ -1,5 +1,7 @@
 # Unarmed release test
 
+> Historical record. The hotkeys and log lines below belonged to diagnostic builds and were removed from the script in the cleanup before merge.
+
 This branch replaces the gun experiment and the random exit. Shift+F6 runs the observation-only native free test described below. Shift+F8 requests only the verified Default enum value (1). It refuses targets who are not surrendered, already hold an item, or lack a controller. Shift+F5 still preserves surrender.
 
 ## Test in single-player Quick Play
